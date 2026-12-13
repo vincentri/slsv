@@ -17,7 +17,7 @@ import (
 )
 
 // sdkDir is the Node SDK in this repo, linked into fixture apps as node_modules/@slsv/sdk.
-var sdkDir, _ = filepath.Abs("../../packages/sdk")
+var sdkDir, _ = filepath.Abs("../../sdks/node")
 
 func linkSDK(t *testing.T, dir string) {
 	t.Helper()
@@ -118,7 +118,7 @@ export const handler = async (e: any) => {
 
 func TestDemoAppDeploysToFloci(t *testing.T) {
 	dir := t.TempDir()
-	if err := exec.Command("cp", "-R", "../../packages/cli/templates/demo/.", dir).Run(); err != nil {
+	if err := exec.Command("cp", "-R", "../../templates/demo/.", dir).Run(); err != nil {
 		t.Fatal(err)
 	}
 	os.RemoveAll(filepath.Join(dir, "node_modules"))

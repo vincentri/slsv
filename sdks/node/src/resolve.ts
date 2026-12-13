@@ -1,7 +1,7 @@
 // Maps a logical resource name (what the user writes) to the env var slsv injects
 // at deploy time. `db('invoices')` reads `process.env.DATABASE_INVOICES`.
-// Intentionally duplicated in packages/cli/src/env-key.ts — avoids cross-package dep, keeps SDK zero-dep.
-// Keep in sync with packages/cli/src/env-key.ts
+// Mirrors EnvKey in internal/config (the CLI); the env contract (docs/reference/env-contract.md)
+// is the shared spec.
 
 export function resolve(
   prefix: "DATABASE" | "QUEUE" | "BUCKET" | "REDIS" | "SECRET" | "WORKER",

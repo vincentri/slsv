@@ -47,19 +47,16 @@ For `--target aws`, `AWS_ENDPOINT_URL` is **omitted** so the SDK uses real endpo
 ## Monorepo
 
 ```
-packages/cli/    # slsv CLI (commander), deployer, bundler, dev loop
-packages/sdk/    # @slsv/sdk — handler SDK (db/queue/storage/cache/secret/sql)
+cmd/slsv/ + internal/   # slsv CLI (Go): config, lint, bundler, Pulumi engine, dev loop
+sdks/node/              # @slsv/sdk — handler SDK (db/queue/storage/cache/secret/sql/worker/emit)
+templates/              # slsv.example.yml + demo app
 ```
-
-Only these two packages ship today. The `packages/ui/` React dashboard described in earlier docs is **planned, not in repo** — `slsv ui` does not exist yet.
 
 | | |
 |--|--|
-| Build all | `pnpm build` |
-| Build one | `pnpm --filter slsv build` |
-| Lint | `pnpm lint` |
-| Test | `pnpm test` |
-| Dev CLI | `pnpm --filter slsv dev` |
+| Build CLI | `go build ./cmd/slsv` |
+| Test | `go test ./...` (integration: `-tags integration`, needs Floci) |
+| SDK | `pnpm --filter @slsv/sdk build` |
 
 ## Phase 1 services
 

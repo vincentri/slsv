@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
     paths:
-      - "packages/**"
+      - "sdks/**"
+      - "templates/**"
+      - "cmd/**"
+      - "internal/config/**"
       - "scripts/docs/**"
       - "docs/**"
       - "mkdocs.yml"
@@ -38,6 +41,10 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+
+      - uses: actions/setup-go@v5 # docs generators run `go run ./cmd/slsv`
+        with:
+          go-version-file: go.mod
 
       - uses: actions/setup-python@v5
         with:

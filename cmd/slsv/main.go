@@ -1,4 +1,4 @@
-// Command slsv. Being built up ticket by ticket under SLSV-8.
+// Command slsv: one slsv.yml, run locally on Floci, deployed to the cloud with Pulumi.
 package main
 
 import (
@@ -23,9 +23,10 @@ import (
 	"github.com/vincentri/slsv/internal/scaffold"
 )
 
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, `usage:
+// version is set at release time (goreleaser ldflags).
+var version = "dev"
+
+const usage = `usage:
   slsv init [--demo] [name]                     create an app (in ./name, or here)
   slsv setup                                    pre-download the engine and plugins (CI images)
   slsv dev [--once] [dir]                       run the app on Floci, reload on edits
@@ -34,10 +35,19 @@ func main() {
   slsv deploy  --stage s [--json] [--allow-delete] [dir]
   slsv destroy --stage s [--json] [--allow-delete] [dir]
   slsv lint [--stage s] [--json] [dir]
-  slsv schema`)
+  slsv schema                                   JSON Schema of slsv.yml
+  slsv version`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "help", "-h", "--help":
+		fmt.Println(usage)
+	case "version", "--version":
+		fmt.Println(version)
 	case "schema":
 		os.Stdout.Write(config.JSONSchema())
 	case "lint":
@@ -224,7 +234,7 @@ func runInit(args []string) int {
 	if dir != "." {
 		fmt.Printf("  cd %s\n", dir)
 	}
-	fmt.Println("  slsv dev        # runs everything on Floci (docker run -d -p 4566:4566 floci/floci)")
+	fmt.Println("  slsv dev        # runs everything on Floci (see README: start Floci)")
 	return 0
 }
 

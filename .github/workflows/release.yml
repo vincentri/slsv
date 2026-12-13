@@ -1,57 +1,58 @@
-name: Release
+name: Release CLI
 
+# Actions tab → Run workflow, or: gh workflow run release.yml -f version=0.3.0
 on:
-  workflow_dispatch: # manual — Actions tab → Run workflow
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "CLI version, without the v (e.g. 0.3.0)"
+        required: true
 
 permissions:
-  contents: write # push the version bump commit + create the release/tag
+  contents: write # tag + GitHub release
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
         with:
-          version: 11
+          fetch-depth: 0 # goreleaser builds the changelog from history
+
+      # Idempotent so a failed release can be re-run with the same version.
+      - name: Tag v${{ inputs.version }}
+        env:
+          V: ${{ inputs.version }}
+        run: |
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "not a semver: $V"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            [ "$(git rev-list -n1 "v$V")" = "$(git rev-parse HEAD)" ] || { echo "v$V already exists on another commit"; exit 1; }
+          else
+            git tag "v$V"
+            git push origin "v$V"
+          fi
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Binaries for darwin/linux × amd64/arm64, GitHub release, Homebrew cask (when
+      # HOMEBREW_TAP_TOKEN is set).
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
           registry-url: https://registry.npmjs.org
 
-      - run: pnpm install --frozen-lockfile
-
-      # Apply pending changesets (bump versions + changelogs, delete consumed changesets).
-      - run: pnpm version-packages
-
-      # Commit the bump locally (no push yet — publish adds the tags).
-      - name: Commit version bump
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore: version packages" || echo "nothing to commit"
-
-      # build + publish. pnpm -r publish rewrites workspace:* → real version and
-      # prints npm's real error (changesets 2.31.0's publisher masks it as a TypeError).
-      - run: pnpm release
+      # `npm i -g @slsv/cli`: one package per platform binary plus the wrapper.
+      - run: node npm/publish.mjs "$V" dist/artifacts.json
         env:
+          V: ${{ inputs.version }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      # Push the version-bump commit.
-      - run: git push
-
-      # Tag + GitHub Release for this version (skip if it already exists — e.g. a
-      # re-run with no new changeset). gh creates the tag on the pushed commit.
-      - name: GitHub Release
-        run: |
-          V=$(node -p "require('./packages/cli/package.json').version")
-          if gh release view "v$V" >/dev/null 2>&1; then
-            echo "release v$V already exists — skipping"
-          else
-            gh release create "v$V" --title "v$V" --generate-notes
-          fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -10,7 +10,7 @@ import (
 
 // The shipped examples are documentation: they must stay valid as the schema changes.
 
-const templates = "../../packages/cli/templates"
+const templates = "../../templates"
 
 func TestDemoAppIsValid(t *testing.T) {
 	dir := filepath.Join(templates, "demo")

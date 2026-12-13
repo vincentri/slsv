@@ -30,7 +30,7 @@ A trigger-less function (no `http` / `queue` / `cron` / `event`) is valid — us
 
 ## Bundle + deploy
 
-`packages/cli/src/bundle.ts` wraps esbuild:
+`internal/build` wraps esbuild (Go API):
 
 - `bundle: true`, `minify: true`, `keepNames: true`, **no externals**
 - `@slsv/sdk` AND `@aws-sdk/*` are inlined into one self-contained `handler.js`

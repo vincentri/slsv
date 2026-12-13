@@ -3,8 +3,8 @@ import { spawnSync } from "child_process";
 // ponytail: chain the three generators, then shell out to mkdocs --strict. Strict mode fails
 // the build on broken refs / missing nav entries — that's our drift detector.
 const steps: Array<[string, string, string[]]> = [
-  ["zod schema  → slsv-yml.md", "tsx", ["scripts/docs/schema.ts"]],
-  ["commander   → cli/*.md", "tsx", ["scripts/docs/cli.ts"]],
+  ["slsv schema → slsv-yml.md", "tsx", ["scripts/docs/schema.ts"]],
+  ["slsv help   → cli/index.md", "tsx", ["scripts/docs/cli.ts"]],
   ["typedoc     → sdk/*.md", "tsx", ["scripts/docs/sdk.ts"]],
   ["mkdocs build (strict)", "mkdocs", ["build", "--strict"]],
 ];

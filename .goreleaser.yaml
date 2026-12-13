@@ -1,0 +1,45 @@
+version: 2
+project_name: slsv
+
+builds:
+  - main: ./cmd/slsv
+    binary: slsv
+    env: [CGO_ENABLED=0]
+    # ponytail: no Windows build: site dev servers use Unix process groups (internal/dev/sites.go).
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+
+archives:
+  - formats: [tar.gz]
+    name_template: "slsv_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github-native
+
+release:
+  replace_existing_artifacts: true # re-running a failed release re-uploads cleanly
+
+# brew install vincentri/tap/slsv. Needs the vincentri/homebrew-tap repo and a
+# HOMEBREW_TAP_TOKEN secret that can push to it; skipped until both exist.
+homebrew_casks:
+  - name: slsv
+    repository:
+      owner: vincentri
+      name: homebrew-tap
+      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+    skip_upload: '{{ if eq (envOrDefault "HOMEBREW_TAP_TOKEN" "") "" }}true{{ end }}'
+    homepage: https://github.com/vincentri/slsv
+    description: One slsv.yml, run locally on Floci, deployed to AWS.
+    license: MIT
+    hooks:
+      post:
+        # The binary isn't notarized; drop the quarantine flag so macOS runs it.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/slsv"]
+          end

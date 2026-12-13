@@ -1,0 +1,20 @@
+{
+  "name": "@slsv/cli",
+  "version": "0.0.0",
+  "description": "slsv CLI: one slsv.yml, run locally on Floci, deployed to AWS",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vincentri/slsv.git",
+    "directory": "npm/cli"
+  },
+  "bin": {
+    "slsv": "bin/slsv.js"
+  },
+  "files": [
+    "bin"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

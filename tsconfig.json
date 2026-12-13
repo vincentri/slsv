@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "strict": true
   },
-  "include": ["scripts/docs/**/*", "packages/cli/src/**/*", "packages/sdk/src/**/*"]
+  "include": ["scripts/docs/**/*", "sdks/node/src/**/*"]
 }

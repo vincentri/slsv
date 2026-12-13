@@ -1,5 +1,5 @@
 packages:
-  - 'packages/*'
+  - 'sdks/*'
 
 # pnpm 11 silently ignores onlyBuiltDependencies from a config file — the only
 # build-approval it honors from a file is dangerouslyAllowAllBuilds (esbuild's

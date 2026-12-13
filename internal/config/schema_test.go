@@ -41,7 +41,7 @@ func asJSON(t *testing.T, y []byte) any {
 
 func TestExamplesMatchTheJSONSchema(t *testing.T) {
 	s := compiled(t)
-	for _, f := range []string{"../../packages/cli/templates/slsv.example.yml", "../../packages/cli/templates/demo/slsv.yml"} {
+	for _, f := range []string{"../../templates/slsv.example.yml", "../../templates/demo/slsv.yml"} {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

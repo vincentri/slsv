@@ -6,3 +6,4 @@ The CLI was TypeScript, which made Node a hard requirement even for teams whose 
 
 - No users existed, so this was a clean break: no compatibility layer for the old `slsv.yml`, and the TS CLI is deleted once the Go CLI reaches parity.
 - `npm i -g @slsv/cli` keeps working through a thin npm wrapper around the platform binaries; goreleaser also publishes GitHub releases and a Homebrew tap.
+- macOS and Linux only (x64, arm64): the dev loop manages site dev servers with Unix process groups. Windows users run slsv in WSL.
