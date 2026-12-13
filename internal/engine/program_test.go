@@ -36,6 +36,12 @@ func (m *mocks) NewResource(a pulumi.MockResourceArgs) (string, resource.Propert
 	out["port"] = resource.NewNumberProperty(5432)
 	out["primaryEndpointAddress"] = resource.NewStringProperty("10.0.0.6")
 	out["apiEndpoint"] = resource.NewStringProperty("https://abc.execute-api.us-east-1.amazonaws.com")
+	if a.TypeToken == "aws:acm/certificate:Certificate" {
+		out["domainValidationOptions"] = resource.NewArrayProperty([]resource.PropertyValue{resource.NewObjectProperty(resource.PropertyMap{
+			"resourceRecordName": resource.NewStringProperty("_x.api.shop.com."), "resourceRecordType": resource.NewStringProperty("CNAME"),
+			"resourceRecordValue": resource.NewStringProperty("_y.acm-validations.aws."),
+		})})
+	}
 	return a.Name + "-id", out, nil
 }
 
@@ -57,7 +63,8 @@ func runWith(t *testing.T, yml, stage string, allowDelete bool) []recorded {
 	}
 	m := &mocks{}
 	in := Inputs{Artifacts: map[string]string{}, Secrets: map[string]string{},
-		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }, Region: "eu-west-1", AllowDelete: allowDelete}
+		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }, Region: "eu-west-1", AllowDelete: allowDelete,
+		CloudflareToken: "cf-token", ZoneID: "zone-123"}
 	for name := range app.Functions {
 		in.Artifacts[name] = "/tmp/" + name + ".zip"
 	}
@@ -475,5 +482,67 @@ functions:
 		if find(t, got, "aws:lambda/function:Function", "api").Protect {
 			t.Error("functions are never protected")
 		}
+	}
+}
+
+func TestCustomDomainOnCloudStages(t *testing.T) {
+	yml := `
+app: shop
+provider: aws
+aws: { region: eu-west-1 }
+api:
+  domain: api.shop.com
+  basePath: /v1
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /x }] }
+`
+	got := run(t, yml, "prod")
+	cert := find(t, got, "aws:acm/certificate:Certificate", "api-domain")
+	if cert.Inputs["domainName"].StringValue() != "api.shop.com" || cert.Inputs["validationMethod"].StringValue() != "DNS" {
+		t.Errorf("cert %v", cert.Inputs)
+	}
+	find(t, got, "aws:acm/certificateValidation:CertificateValidation", "api-domain")
+	dn := find(t, got, "aws:apigatewayv2/domainName:DomainName", "api-domain")
+	if dn.Inputs["domainName"].StringValue() != "api.shop.com" {
+		t.Errorf("domain %v", dn.Inputs)
+	}
+	if v := find(t, got, "aws:apigatewayv2/apiMapping:ApiMapping", "api-domain").Inputs["apiMappingKey"].StringValue(); v != "v1" {
+		t.Errorf("basePath mapping key %q", v)
+	}
+	rec := find(t, got, "cloudflare:index/dnsRecord:DnsRecord", "api-domain")
+	if rec.Inputs["zoneId"].StringValue() != "zone-123" || rec.Inputs["type"].StringValue() != "CNAME" || rec.Inputs["name"].StringValue() != "api.shop.com" {
+		t.Errorf("dns %v", rec.Inputs)
+	}
+	find(t, got, "cloudflare:index/dnsRecord:DnsRecord", "api-domain-validation")
+	if tok, ok := find(t, got, "pulumi:providers:cloudflare", "cloudflare").Inputs["apiToken"]; ok {
+		t.Errorf("the Cloudflare token must stay out of state, got %v", tok)
+	}
+
+	for _, r := range run(t, yml, "local") {
+		if strings.HasPrefix(r.Type, "cloudflare:") || r.Type == "aws:acm/certificate:Certificate" {
+			t.Errorf("local stage must not touch DNS or certificates: %s", r.Type)
+		}
+	}
+}
+
+func TestCustomDomainWithOwnCertificate(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+aws: { region: eu-west-1 }
+api:
+  domain: api.shop.com
+  aws: { certArn: "arn:aws:acm:eu-west-1:1:certificate/x" }
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /x }] }
+`, "prod")
+	for _, r := range got {
+		if r.Type == "aws:acm/certificate:Certificate" {
+			t.Error("certArn given: no new certificate")
+		}
+	}
+	dn := find(t, got, "aws:apigatewayv2/domainName:DomainName", "api-domain")
+	if !strings.Contains(fmt.Sprint(dn.Inputs["domainNameConfiguration"]), "certificate/x") {
+		t.Errorf("domain cert %v", dn.Inputs)
 	}
 }

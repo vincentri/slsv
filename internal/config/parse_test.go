@@ -438,3 +438,12 @@ functions:
 `))
 	assertProblem(t, problems, "functions.f.aws.eventPattern", "combined with `on`")
 }
+
+func TestBasePathNeedsADomain(t *testing.T) {
+	_, problems := Parse([]byte(`
+app: shop
+provider: aws
+api: { basePath: /v1 }
+`))
+	assertProblem(t, problems, "api.basePath", "needs api.domain")
+}

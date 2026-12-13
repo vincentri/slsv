@@ -17,6 +17,7 @@ import (
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/vincentri/slsv/internal/config"
+	"github.com/vincentri/slsv/internal/creds"
 )
 
 // cloud is where a cloud stage's state lives.
@@ -29,15 +30,7 @@ type cloud struct {
 // S3 bucket per app (versioned, private) and an SSM SecureString passphrase that encrypts
 // secret values inside that state (ADR 0002).
 func cloudState(ctx context.Context, app config.App) (cloud, error) {
-	var opts []func(*awsconfig.LoadOptions) error
-	if app.AWS.Profile != "" {
-		opts = append(opts, awsconfig.WithSharedConfigProfile(app.AWS.Profile))
-	}
-	if app.AWS.Region == "" { // lint requires it on cloud stages
-		return cloud{}, errors.New("aws.region is required on cloud stages")
-	}
-	// The region always comes from slsv.yml, never the shell: it names the state bucket.
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, append(opts, awsconfig.WithRegion(app.AWS.Region))...)
+	cfg, err := AWSConfig(ctx, app)
 	if err != nil {
 		return cloud{}, err
 	}
@@ -70,6 +63,41 @@ func cloudState(ctx context.Context, app config.App) (cloud, error) {
 		env["AWS_PROFILE"] = app.AWS.Profile
 	}
 	return cloud{region: cfg.Region, env: env}, nil
+}
+
+// AWSConfig is the AWS SDK config of a cloud stage: its profile, and always the region from
+// slsv.yml, never the shell's (it names the state bucket).
+func AWSConfig(ctx context.Context, app config.App) (aws.Config, error) {
+	if app.AWS.Region == "" { // lint requires it on cloud stages
+		return aws.Config{}, errors.New("aws.region is required on cloud stages")
+	}
+	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(app.AWS.Region)}
+	if app.AWS.Profile != "" {
+		opts = append(opts, awsconfig.WithSharedConfigProfile(app.AWS.Profile))
+	}
+	return awsconfig.LoadDefaultConfig(ctx, opts...)
+}
+
+// Ask prompts for missing provider tokens. Nil (the default) means no one can answer, as in
+// CI: a missing token fails with what to set. The CLI sets it when stdin is a terminal.
+var Ask creds.Asker
+
+// domainInputs resolves what a custom domain needs before the program runs: the Cloudflare
+// token (ADR 0007) and the zone holding the domain.
+func domainInputs(ctx context.Context, app config.App, stage string, in *Inputs) error {
+	if app.API == nil || app.API.Domain == "" {
+		return nil
+	}
+	cfg, err := AWSConfig(ctx, app)
+	if err != nil {
+		return err
+	}
+	r := creds.Resolver{Store: creds.SSM{Client: ssm.NewFromConfig(cfg)}, App: app.Name, Stage: stage, Ask: Ask}
+	if in.CloudflareToken, err = r.Get(ctx, creds.Cloudflare); err != nil {
+		return err
+	}
+	in.ZoneID, err = cloudflareZone(ctx, in.CloudflareToken, app.API.Domain)
+	return err
 }
 
 func ensureStateBucket(ctx context.Context, c *s3.Client, bucket, region string) error {

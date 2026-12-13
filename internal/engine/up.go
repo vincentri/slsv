@@ -113,7 +113,13 @@ func prepare(ctx context.Context, app config.App, dir, stage string, allowDelete
 	if err != nil {
 		return auto.Stack{}, err
 	}
-	return stack(ctx, app, dir, stage, Inputs{Artifacts: artifacts, Secrets: secrets, ContainerIP: containerIP, AllowDelete: allowDelete})
+	in := Inputs{Artifacts: artifacts, Secrets: secrets, ContainerIP: containerIP, AllowDelete: allowDelete}
+	if stage != "local" {
+		if err := domainInputs(ctx, app, stage, &in); err != nil {
+			return auto.Stack{}, err
+		}
+	}
+	return stack(ctx, app, dir, stage, in)
 }
 
 // allowDataLoss lifts protection from every resource in s's state and lets buckets be
@@ -179,16 +185,19 @@ func notDeployedYet(app config.App) []string {
 	if len(app.Sites) > 0 {
 		out = append(out, "sites (SLSV-16)")
 	}
-	if app.API != nil && (app.API.Domain != "" || app.API.BasePath != "") {
-		out = append(out, "api.domain / api.basePath (SLSV-15)")
-	}
 	return out
 }
 
 // Destroy deletes every resource of app on stage. Like Deploy, it refuses to delete data
 // stores unless allowDelete.
 func Destroy(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) error {
-	s, err := stack(ctx, app, dir, stage, Inputs{})
+	var in Inputs
+	if stage != "local" {
+		if err := domainInputs(ctx, app, stage, &in); err != nil { // DNS records need the current token
+			return err
+		}
+	}
+	s, err := stack(ctx, app, dir, stage, in)
 	if err != nil {
 		return err
 	}
@@ -262,6 +271,9 @@ func stack(ctx context.Context, app config.App, dir, stage string, in Inputs) (a
 			return auto.Stack{}, err
 		}
 		env, in.Region = c.env, c.region
+		if in.CloudflareToken != "" {
+			env["CLOUDFLARE_API_TOKEN"] = in.CloudflareToken
+		}
 	}
 	proj := workspace.Project{Name: tokens.PackageName("slsv-" + app.Name), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}
 	return auto.UpsertStackInlineSource(ctx, stage, proj.Name.String(), Program(app, stage, in),

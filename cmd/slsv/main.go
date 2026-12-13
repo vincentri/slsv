@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/vincentri/slsv/internal/config"
+	"github.com/vincentri/slsv/internal/creds"
 	"github.com/vincentri/slsv/internal/dev"
 	"github.com/vincentri/slsv/internal/engine"
 	"github.com/vincentri/slsv/internal/lint"
@@ -24,7 +25,7 @@ func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, `usage:
   slsv dev [--once] [dir]                       run the app on Floci, reload on edits
-  slsv logs [function] [dir]                    stream local function logs
+  slsv logs [--stage s] [function] [dir]        stream function logs (default stage: local)
   slsv plan    --stage s [--json] [dir]         preview a cloud deploy
   slsv deploy  --stage s [--json] [--allow-delete] [dir]
   slsv destroy --stage s [--json] [--allow-delete] [dir]
@@ -135,6 +136,7 @@ func runCloud(cmd string, args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	engine.Ask = creds.Terminal()
 	var err error
 	switch cmd {
 	case "plan":
@@ -163,14 +165,17 @@ func runCloud(cmd string, args []string) int {
 
 // runLogs streams local function logs: `slsv logs [function] [dir]`.
 func runLogs(args []string) int {
+	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	stage := fs.String("stage", "local", "stage whose logs to stream")
+	fs.Parse(args)
 	fn, dir := "", "."
-	if len(args) > 0 {
-		fn = args[0]
+	if fs.NArg() > 0 {
+		fn = fs.Arg(0)
 	}
-	if len(args) > 1 {
-		dir = args[1]
+	if fs.NArg() > 1 {
+		dir = fs.Arg(1)
 	}
-	app, problems, ok := load(dir, "local")
+	app, problems, ok := load(dir, *stage)
 	printProblems(problems)
 	if !ok {
 		return 1
@@ -181,7 +186,10 @@ func runLogs(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	dev.Logs(ctx, app, fn, os.Stdout)
+	if err := dev.Logs(ctx, app, *stage, fn, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	return 0
 }
 

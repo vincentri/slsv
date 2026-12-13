@@ -25,10 +25,22 @@ var floci = aws.Config{
 	BaseEndpoint: aws.String(engine.FlociURL),
 }
 
-// Logs streams the local stage's function logs to w until ctx ends: one function, or all
-// when function is empty.
-func Logs(ctx context.Context, app config.App, function string, w io.Writer) {
-	tail(ctx, cloudwatchlogs.NewFromConfig(floci), "/aws/lambda/"+engine.Name(app, stage, ""), function, w)
+// Logs streams a stage's function logs to w until ctx ends: one function, or all when
+// function is empty. The local stage reads Floci, cloud stages their AWS account.
+func Logs(ctx context.Context, app config.App, logStage, function string, w io.Writer) error {
+	cfg := floci
+	if logStage != stage {
+		var err error
+		if cfg, err = engine.AWSConfig(ctx, app); err != nil {
+			return err
+		}
+	}
+	functions := sortedKeys(app.Functions)
+	if function != "" {
+		functions = []string{function}
+	}
+	tail(ctx, cloudwatchlogs.NewFromConfig(cfg), "/aws/lambda/"+engine.Name(app, logStage, ""), functions, w)
+	return nil
 }
 
 // Run deploys app to Floci, then keeps it in sync until ctx ends: source edits push new
@@ -90,10 +102,8 @@ func Run(ctx context.Context, dir string, load func() (config.App, bool), w io.W
 			}
 			pending = false
 			clear(swapped)
-			if next.Name != app.Name {
-				stopTail()
-				stopTail = startTail(ctx, next, w)
-			}
+			stopTail() // functions or the app name may have changed
+			stopTail = startTail(ctx, next, w)
 			app = next
 		}
 	}
@@ -101,7 +111,7 @@ func Run(ctx context.Context, dir string, load func() (config.App, bool), w io.W
 
 func startTail(ctx context.Context, app config.App, w io.Writer) context.CancelFunc {
 	ctx, cancel := context.WithCancel(ctx)
-	go tail(ctx, cloudwatchlogs.NewFromConfig(floci), "/aws/lambda/"+engine.Name(app, stage, ""), "", w)
+	go tail(ctx, cloudwatchlogs.NewFromConfig(floci), "/aws/lambda/"+engine.Name(app, stage, ""), sortedKeys(app.Functions), w)
 	return cancel
 }
 

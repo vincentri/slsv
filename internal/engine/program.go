@@ -31,6 +31,10 @@ type Inputs struct {
 	ContainerIP func(name string) (string, error)
 	Region      string // AWS region of a cloud stage
 	AllowDelete bool   // --allow-delete: data stores may be deleted or replaced
+	// Custom domain DNS (cloud stages with api.domain), resolved before Pulumi runs: the
+	// Cloudflare token (handed to Pulumi through its environment, never the program) and the
+	// zone holding the domain.
+	CloudflareToken, ZoneID string
 }
 
 // Program builds every resource of app for stage.
@@ -310,6 +314,12 @@ func (d *deployer) httpAPI(fns map[string]*lambda.Function) (*apigatewayv2.Api, 
 		url = api.ID().ApplyT(func(id pulumi.ID) string {
 			return fmt.Sprintf("%s/execute-api/%s/$default", FlociURL, id)
 		}).(pulumi.StringOutput)
+	}
+	if d.stage != "local" && settings.Domain != "" {
+		if err := d.domain(api, settings); err != nil {
+			return nil, pulumi.IDOutput{}, err
+		}
+		url = pulumi.Sprintf("https://%s%s", settings.Domain, settings.BasePath).ToStringOutput()
 	}
 	d.ctx.Export("apiUrl", url)
 	return api, authorizer, nil

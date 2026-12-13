@@ -202,6 +202,9 @@ func (app App) validate() []Problem {
 		if api.BasePath != "" && !strings.HasPrefix(api.BasePath, "/") {
 			ps.add("api.basePath", fmt.Sprintf("must start with /, got %q", api.BasePath), "")
 		}
+		if api.BasePath != "" && api.Domain == "" {
+			ps.add("api.basePath", "needs api.domain", "basePath mounts the API under a path of its custom domain")
+		}
 		if api.Auth != nil {
 			declared(&ps, "api.auth.function", "function", api.Auth.Function, app.Functions, "functions")
 			ps.between("api.auth.ttl", api.Auth.TTL, 0, 3600)
