@@ -447,3 +447,13 @@ api: { basePath: /v1 }
 `))
 	assertProblem(t, problems, "api.basePath", "needs api.domain")
 }
+
+func TestSiteNamesAreBucketSafe(t *testing.T) {
+	_, problems := Parse([]byte(`
+app: shop
+provider: aws
+sites:
+  Web_App: { path: web, build: "true", output: dist }
+`))
+	assertProblem(t, problems, "sites.Web_App", "lowercase")
+}

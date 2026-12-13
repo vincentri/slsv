@@ -64,7 +64,7 @@ func runWith(t *testing.T, yml, stage string, allowDelete bool) []recorded {
 	m := &mocks{}
 	in := Inputs{Artifacts: map[string]string{}, Secrets: map[string]string{},
 		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }, Region: "eu-west-1", AllowDelete: allowDelete,
-		CloudflareToken: "cf-token", ZoneID: "zone-123"}
+		CloudflareToken: "cf-token", Zones: map[string]string{"api.shop.com": "zone-123", "docs.shop.com": "zone-123", "blog.shop.com": "zone-123"}}
 	for name := range app.Functions {
 		in.Artifacts[name] = "/tmp/" + name + ".zip"
 	}
@@ -544,5 +544,84 @@ functions:
 	dn := find(t, got, "aws:apigatewayv2/domainName:DomainName", "api-domain")
 	if !strings.Contains(fmt.Sprint(dn.Inputs["domainNameConfiguration"]), "certificate/x") {
 		t.Errorf("domain cert %v", dn.Inputs)
+	}
+}
+
+func TestStaticSiteWithoutCDNIsAPublicWebsiteBucket(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+aws: { region: eu-west-1 }
+sites:
+  docs: { path: ./docs, build: npm run build, output: dist }
+  web: { path: ./web, provider: vercel }
+`, "prod")
+	b := find(t, got, "aws:s3/bucket:Bucket", "site-docs")
+	if b.Inputs["bucket"].StringValue() != "shop-prod-site-docs" || !b.Inputs["forceDestroy"].BoolValue() || b.Protect {
+		t.Errorf("site bucket holds build output only: %v protect=%v", b.Inputs, b.Protect)
+	}
+	w := find(t, got, "aws:s3/bucketWebsiteConfiguration:BucketWebsiteConfiguration", "site-docs")
+	if !strings.Contains(fmt.Sprint(w.Inputs), "index.html") {
+		t.Errorf("website %v", w.Inputs)
+	}
+	if !strings.Contains(find(t, got, "aws:s3/bucketPolicy:BucketPolicy", "site-docs").Inputs["policy"].StringValue(), "s3:GetObject") {
+		t.Error("public read policy")
+	}
+	for _, r := range got {
+		if strings.Contains(r.Name, "site-web") || strings.HasPrefix(r.Type, "aws:cloudfront") {
+			t.Errorf("unexpected %s %s", r.Type, r.Name)
+		}
+	}
+	for _, r := range run(t, `
+app: shop
+provider: aws
+sites:
+  docs: { path: ./docs, build: npm run build, output: dist }
+`, "local") {
+		if strings.Contains(r.Name, "site-") {
+			t.Errorf("local stage serves sites from their dev servers, not S3: %s", r.Name)
+		}
+	}
+}
+
+func TestStaticSiteWithDomainGoesBehindCloudFront(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+aws: { region: eu-west-1 }
+sites:
+  blog: { path: ./blog, build: "true", output: dist, domain: blog.shop.com }
+  docs:
+    path: ./docs
+    build: npm run build
+    output: dist
+    domain: docs.shop.com
+    aws: { cacheTtl: 60 }
+`, "prod")
+	dist := find(t, got, "aws:cloudfront/distribution:Distribution", "site-docs")
+	in := fmt.Sprint(dist.Inputs)
+	for _, want := range []string{"docs.shop.com", "index.html", "redirect-to-https", "404", "60"} {
+		if !strings.Contains(in, want) {
+			t.Errorf("distribution should mention %s: %s", want, in)
+		}
+	}
+	find(t, got, "aws:cloudfront/originAccessControl:OriginAccessControl", "site-docs")
+	pol := find(t, got, "aws:s3/bucketPolicy:BucketPolicy", "site-docs").Inputs["policy"].StringValue()
+	if !strings.Contains(pol, "cloudfront.amazonaws.com") {
+		t.Errorf("bucket readable by CloudFront only: %s", pol)
+	}
+	for _, r := range got {
+		if r.Type == "aws:s3/bucketWebsiteConfiguration:BucketWebsiteConfiguration" {
+			t.Error("CloudFront sites keep the bucket private")
+		}
+	}
+	cert := find(t, got, "aws:acm/certificate:Certificate", "site-docs-domain")
+	if cert.Inputs["domainName"].StringValue() != "docs.shop.com" {
+		t.Errorf("cert %v", cert.Inputs)
+	}
+	find(t, got, "pulumi:providers:aws", "us-east-1") // CloudFront certificates live there
+	rec := find(t, got, "cloudflare:index/dnsRecord:DnsRecord", "site-docs-domain")
+	if rec.Inputs["name"].StringValue() != "docs.shop.com" {
+		t.Errorf("dns %v", rec.Inputs)
 	}
 }

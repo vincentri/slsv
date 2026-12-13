@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,8 @@ import (
 
 // Outputs are what a deployed stage exposes.
 type Outputs struct {
-	APIURL string `json:"apiUrl,omitempty"`
+	APIURL string            `json:"apiUrl,omitempty"`
+	Sites  map[string]string `json:"sites,omitempty"` // site name -> URL
 }
 
 // Up bundles every function in dir and deploys app to stage, streaming progress to w.
@@ -34,10 +36,11 @@ func Up(ctx context.Context, app config.App, dir, stage string, w io.Writer) (Ou
 	if err != nil {
 		return Outputs{}, err
 	}
-	return up(ctx, s, app, dir, w)
+	out, _, err := up(ctx, s, app, dir, w)
+	return out, err
 }
 
-func up(ctx context.Context, s auto.Stack, app config.App, dir string, w io.Writer) (Outputs, error) {
+func up(ctx context.Context, s auto.Stack, app config.App, dir string, w io.Writer) (Outputs, auto.OutputMap, error) {
 	ch, done := make(chan events.EngineEvent), make(chan map[string]bool, 1)
 	go createdSQL(ch, done)
 	res, upErr := s.Up(ctx, optup.ProgressStreams(w), optup.EventStreams(ch))
@@ -45,16 +48,19 @@ func up(ctx context.Context, s auto.Stack, app config.App, dir string, w io.Writ
 	// Seed even when a later resource failed: next run sees the database as unchanged and
 	// would never seed it.
 	if err := seed(app, dir, created); err != nil {
-		return Outputs{}, errors.Join(upErr, err)
+		return Outputs{}, nil, errors.Join(upErr, err)
 	}
 	if upErr != nil {
-		return Outputs{}, upErr
+		return Outputs{}, nil, upErr
 	}
-	out := Outputs{}
-	if v, ok := res.Outputs["apiUrl"]; ok {
-		out.APIURL, _ = v.Value.(string)
+	out := Outputs{Sites: map[string]string{}}
+	out.APIURL, _ = res.Outputs["apiUrl"].Value.(string)
+	for k, v := range res.Outputs {
+		if name, ok := strings.CutSuffix(k, ".url"); ok {
+			out.Sites[strings.TrimPrefix(name, "site-")], _ = v.Value.(string)
+		}
 	}
-	return out, nil
+	return out, res.Outputs, nil
 }
 
 // Plan previews deploying app to stage and returns what would change.
@@ -98,7 +104,11 @@ func Deploy(ctx context.Context, app config.App, dir, stage string, allowDelete 
 			return Outputs{}, err
 		}
 	}
-	return up(ctx, s, app, dir, w)
+	out, raw, err := up(ctx, s, app, dir, w)
+	if err != nil {
+		return Outputs{}, err
+	}
+	return out, publishSites(ctx, app, dir, stage, out, raw, w)
 }
 
 func prepare(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) (auto.Stack, error) {
@@ -182,8 +192,10 @@ func notDeployedYet(app config.App) []string {
 	if len(app.Workers) > 0 {
 		out = append(out, "workers (SLSV-17)")
 	}
-	if len(app.Sites) > 0 {
-		out = append(out, "sites (SLSV-16)")
+	for _, name := range sortedKeys(app.Sites) {
+		if p := cmp.Or(app.Sites[name].Provider, app.Provider); p != "aws" {
+			out = append(out, fmt.Sprintf("sites.%s on %s (SLSV-9)", name, p))
+		}
 	}
 	return out
 }

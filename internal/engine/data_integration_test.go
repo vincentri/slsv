@@ -243,3 +243,71 @@ functions:
 		t.Errorf("good token: %d", got)
 	}
 }
+
+func TestStaticSitePublishesToItsBucket(t *testing.T) {
+	if _, err := http.Get(FlociURL); err != nil {
+		t.Skip("Floci not running on :4566")
+	}
+	t.Setenv("AWS_ENDPOINT_URL", FlociURL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_PROFILE", "")
+	dir := t.TempDir()
+	write := func(n, b string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, n)), 0o755)
+		os.WriteFile(filepath.Join(dir, n), []byte(b), 0o644)
+	}
+	write("src/api.ts", `export const handler = async () => ({ statusCode: 200, body: "ok" });`)
+	// The build proves env injection: it writes the API URL it was given into the page.
+	write("web/build.sh", `rm -rf dist && mkdir -p dist/assets && printf '<h1>%s %s</h1>' "$VITE_SLSV_API_URL" "$GREETING" > dist/index.html && echo 'x' > dist/assets/$ASSET`)
+	app, problems := config.ParseStage([]byte(`
+app: itsite
+provider: aws
+aws: { region: us-east-1 }
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /x }] }
+sites:
+  web: { path: web, build: sh build.sh, output: dist, env: { GREETING: hello } }
+`), "staging")
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	ctx := context.Background()
+	t.Cleanup(func() { Destroy(ctx, app, dir, "staging", true, io.Discard) })
+	get := func(key string) (int, string, string) {
+		resp, err := http.Get(FlociURL + "/itsite-staging-site-web/" + key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Content-Type"), string(b)
+	}
+
+	t.Setenv("ASSET", "a.js")
+	out, err := Deploy(ctx, app, dir, "staging", false, os.Stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Sites["web"] == "" {
+		t.Errorf("no site URL: %+v", out)
+	}
+	code, typ, body := get("index.html")
+	if code != 200 || !strings.HasPrefix(typ, "text/html") || !strings.Contains(body, out.APIURL) || !strings.Contains(body, "hello") {
+		t.Fatalf("index.html: %d %q %q (api %s)", code, typ, body, out.APIURL)
+	}
+	if code, typ, _ := get("assets/a.js"); code != 200 || !strings.Contains(typ, "javascript") {
+		t.Errorf("assets/a.js: %d %q", code, typ)
+	}
+
+	t.Setenv("ASSET", "b.js") // the next build no longer has a.js
+	if _, err := Deploy(ctx, app, dir, "staging", false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := get("assets/a.js"); code != 404 {
+		t.Errorf("stale a.js should be deleted, got %d", code)
+	}
+	if code, _, _ := get("assets/b.js"); code != 200 {
+		t.Errorf("b.js: %d", code)
+	}
+}

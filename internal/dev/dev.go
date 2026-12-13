@@ -55,9 +55,12 @@ func Run(ctx context.Context, dir string, load func() (config.App, bool), w io.W
 	if !ok {
 		return errors.New("fix the problems above, then run `slsv dev` again")
 	}
-	if err := deploy(ctx, app, dir, w); err != nil {
+	apiURL, err := deploy(ctx, app, dir, w)
+	if err != nil {
 		return err
 	}
+	stopSites := startSites(app, dir, apiURL, w)
+	defer stopSites()
 	fns := lambda.NewFromConfig(floci)
 	stopTail := startTail(ctx, app, w)
 
@@ -95,7 +98,7 @@ func Run(ctx context.Context, dir string, load func() (config.App, bool), w io.W
 				continue
 			}
 			fmt.Fprintln(w, "\nConfig changed, redeploying...")
-			if err := deploy(ctx, next, dir, w); err != nil {
+			if _, err := deploy(ctx, next, dir, w); err != nil {
 				pending = true
 				fmt.Fprintln(w, "deploy failed:", err)
 				continue
@@ -115,15 +118,15 @@ func startTail(ctx context.Context, app config.App, w io.Writer) context.CancelF
 	return cancel
 }
 
-func deploy(ctx context.Context, app config.App, dir string, w io.Writer) error {
+func deploy(ctx context.Context, app config.App, dir string, w io.Writer) (apiURL string, err error) {
 	out, err := engine.Up(ctx, app, dir, stage, w)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if out.APIURL != "" {
 		fmt.Fprintln(w, "API ->", out.APIURL)
 	}
-	return nil
+	return out.APIURL, nil
 }
 
 // hotSwap rebundles every function and pushes the ones whose code changed.

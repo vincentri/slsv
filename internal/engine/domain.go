@@ -16,43 +16,14 @@ import (
 )
 
 // domain serves the HTTP API at api.domain (under api.basePath): a regional API Gateway
-// domain with an ACM certificate (DNS-validated through Cloudflare, unless api.aws.certArn
-// brings one), and a Cloudflare CNAME to it.
+// domain with an ACM certificate (unless api.aws.certArn brings one) and a Cloudflare CNAME.
 func (d *deployer) domain(api *apigatewayv2.Api, s config.API) error {
-	// No token in the provider's args: it reads CLOUDFLARE_API_TOKEN from the environment slsv
-	// runs Pulumi with, so the token never lands in state and every run (destroy included)
-	// uses the current one.
-	cf, err := cloudflare.NewProvider(d.ctx, "cloudflare", &cloudflare.ProviderArgs{})
-	if err != nil {
-		return err
-	}
-	onCF := pulumi.Provider(cf)
 	certArn := pulumi.String(s.AWS.CertARN).ToStringOutput()
 	if s.AWS.CertARN == "" {
-		cert, err := acm.NewCertificate(d.ctx, "api-domain", &acm.CertificateArgs{
-			DomainName: pulumi.String(s.Domain), ValidationMethod: pulumi.String("DNS"),
-		}, d.opts...)
-		if err != nil {
+		var err error
+		if certArn, err = d.certificate("api-domain", s.Domain, d.opts...); err != nil {
 			return err
 		}
-		v := cert.DomainValidationOptions.Index(pulumi.Int(0))
-		rec, err := cloudflare.NewDnsRecord(d.ctx, "api-domain-validation", &cloudflare.DnsRecordArgs{
-			ZoneId: pulumi.String(d.in.ZoneID), Ttl: pulumi.Float64(60),
-			Name:    v.ResourceRecordName().Elem().ApplyT(func(n string) string { return strings.TrimSuffix(n, ".") }).(pulumi.StringOutput),
-			Type:    v.ResourceRecordType().Elem(),
-			Content: v.ResourceRecordValue().Elem().ApplyT(func(n string) string { return strings.TrimSuffix(n, ".") }).(pulumi.StringOutput),
-			Comment: pulumi.String("slsv: certificate validation for " + s.Domain),
-		}, onCF)
-		if err != nil {
-			return err
-		}
-		valid, err := acm.NewCertificateValidation(d.ctx, "api-domain", &acm.CertificateValidationArgs{
-			CertificateArn: cert.Arn, ValidationRecordFqdns: pulumi.StringArray{rec.Name},
-		}, d.opts...)
-		if err != nil {
-			return err
-		}
-		certArn = valid.CertificateArn
 	}
 	dn, err := apigatewayv2.NewDomainName(d.ctx, "api-domain", &apigatewayv2.DomainNameArgs{
 		DomainName: pulumi.String(s.Domain),
@@ -70,11 +41,68 @@ func (d *deployer) domain(api *apigatewayv2.Api, s config.API) error {
 	if _, err := apigatewayv2.NewApiMapping(d.ctx, "api-domain", mapping, d.opts...); err != nil {
 		return err
 	}
-	_, err = cloudflare.NewDnsRecord(d.ctx, "api-domain", &cloudflare.DnsRecordArgs{
-		ZoneId: pulumi.String(d.in.ZoneID), Name: pulumi.String(s.Domain), Type: pulumi.String("CNAME"), Ttl: pulumi.Float64(1),
-		Content: dn.DomainNameConfiguration.TargetDomainName().Elem(), Proxied: pulumi.Bool(false),
-		Comment: pulumi.String("slsv: " + d.app.Name + " " + d.stage + " API"),
-	}, onCF)
+	return d.cname("api-domain", s.Domain, dn.DomainNameConfiguration.TargetDomainName().Elem(), "API")
+}
+
+// cloudflare is the provider for DNS records, created on first use. It has no token in its
+// args: it reads CLOUDFLARE_API_TOKEN from the environment slsv runs Pulumi with, so the
+// token never lands in state and every run (destroy included) uses the current one.
+func (d *deployer) cloudflare() (pulumi.ResourceOption, error) {
+	if d.cf == nil {
+		p, err := cloudflare.NewProvider(d.ctx, "cloudflare", &cloudflare.ProviderArgs{})
+		if err != nil {
+			return nil, err
+		}
+		d.cf = pulumi.Provider(p)
+	}
+	return d.cf, nil
+}
+
+// certificate issues an ACM certificate for domain, DNS-validated through Cloudflare, and
+// returns its ARN once valid. opts pick the region (CloudFront needs us-east-1).
+func (d *deployer) certificate(id, domain string, opts ...pulumi.ResourceOption) (pulumi.StringOutput, error) {
+	cf, err := d.cloudflare()
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	cert, err := acm.NewCertificate(d.ctx, id, &acm.CertificateArgs{
+		DomainName: pulumi.String(domain), ValidationMethod: pulumi.String("DNS"),
+	}, opts...)
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	trim := func(n string) string { return strings.TrimSuffix(n, ".") }
+	v := cert.DomainValidationOptions.Index(pulumi.Int(0))
+	rec, err := cloudflare.NewDnsRecord(d.ctx, id+"-validation", &cloudflare.DnsRecordArgs{
+		ZoneId: pulumi.String(d.in.Zones[domain]), Ttl: pulumi.Float64(60),
+		Name:    v.ResourceRecordName().Elem().ApplyT(trim).(pulumi.StringOutput),
+		Type:    v.ResourceRecordType().Elem(),
+		Content: v.ResourceRecordValue().Elem().ApplyT(trim).(pulumi.StringOutput),
+		Comment: pulumi.String("slsv: certificate validation for " + domain),
+	}, cf)
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	valid, err := acm.NewCertificateValidation(d.ctx, id, &acm.CertificateValidationArgs{
+		CertificateArn: cert.Arn, ValidationRecordFqdns: pulumi.StringArray{rec.Name},
+	}, opts...)
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	return valid.CertificateArn, nil
+}
+
+// cname points domain at target in its Cloudflare zone.
+func (d *deployer) cname(id, domain string, target pulumi.StringOutput, what string) error {
+	cf, err := d.cloudflare()
+	if err != nil {
+		return err
+	}
+	_, err = cloudflare.NewDnsRecord(d.ctx, id, &cloudflare.DnsRecordArgs{
+		ZoneId: pulumi.String(d.in.Zones[domain]), Name: pulumi.String(domain), Type: pulumi.String("CNAME"),
+		Ttl: pulumi.Float64(1), Content: target, Proxied: pulumi.Bool(false),
+		Comment: pulumi.String("slsv: " + d.app.Name + " " + d.stage + " " + what),
+	}, cf)
 	return err
 }
 

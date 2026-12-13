@@ -34,6 +34,8 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.16 h1:bWoYJYpid0zXdCRtVt
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.16/go.mod h1:LycSBK17P+QuhKrRYLk7RQckE8S7LzrVf7uPWQINoO8=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.16 h1:LEhELbIU8qL81hDd0XZDVkD+VxFvJx7rusLpYQ57xtA=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.16/go.mod h1:RYdbHbRBE+qDn85t+mNcuwXWXHC7WGisD8j078jnQ6Y=
+github.com/aws/aws-sdk-go-v2/service/cloudfront v1.79.0 h1:yUqjfU0VFtP5u3RRrdZsfBEGPR1jXtbPBP10s9dw/aE=
+github.com/aws/aws-sdk-go-v2/service/cloudfront v1.79.0/go.mod h1:+d/m1I/PfouAbMDuKY/x/lbiIPMRu2I9Hv3LZtyAWSg=
 github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.93.1 h1:AIE00g6ruv36x7DyqhRo519ZRTbflJ31NAue6Gb0Mlk=
 github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.93.1/go.mod h1:pkyB5CVVlsUQizrg4YNkjXObLvvFfesHGSBU8l30OYo=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.28 h1:Bqcy3mjd+odq9I2eupgD+ICrIPVY3v4q+n6pulp4Ds0=

@@ -175,6 +175,9 @@ func (app App) validate() []Problem {
 	}
 	for name, site := range app.Sites {
 		path := "sites." + name
+		if !appName.MatchString(name) {
+			ps.add(path, fmt.Sprintf("site name %q must use lowercase letters, digits and dashes, starting with a letter", name), "it names the site's bucket")
+		}
 		ps.hosted(path, site.Provider, app.Provider, "sites")
 		if site.Path == "" {
 			ps.add(path+".path", "path is required", "the site's project folder, e.g. `path: ./web`")

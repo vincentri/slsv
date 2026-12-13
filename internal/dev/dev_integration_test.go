@@ -51,6 +51,8 @@ func get(url string) string {
 const yml = `
 app: itdev
 provider: aws
+sites:
+  web: { path: web, build: "true", output: dist, dev: "echo dev-server-on $VITE_SLSV_API_URL; sleep 600" }
 functions:
   api:
     handler: src/api.handler
@@ -78,6 +80,7 @@ func TestDevLoopOnFloci(t *testing.T) {
 	}
 	write("slsv.yml", yml)
 	write("src/api.ts", handler("v1"))
+	write("web/index.html", "<h1>hi</h1>")
 	load := func() (config.App, bool) {
 		data, _ := os.ReadFile(filepath.Join(dir, "slsv.yml"))
 		app, problems := config.ParseStage(data, "local")
@@ -104,6 +107,7 @@ func TestDevLoopOnFloci(t *testing.T) {
 		return api != ""
 	})
 	wait(t, "v1", func() bool { return get(api+"/hello") == "v1" })
+	wait(t, "site dev server with the API URL", func() bool { return strings.Contains(out.String(), "[web] dev-server-on "+api) })
 	wait(t, "logs streamed", func() bool { return strings.Contains(out.String(), "served-v1") })
 
 	write("src/api.ts", handler("v2"))

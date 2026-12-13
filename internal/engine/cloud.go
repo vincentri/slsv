@@ -82,22 +82,40 @@ func AWSConfig(ctx context.Context, app config.App) (aws.Config, error) {
 // CI: a missing token fails with what to set. The CLI sets it when stdin is a terminal.
 var Ask creds.Asker
 
-// domainInputs resolves what a custom domain needs before the program runs: the Cloudflare
-// token (ADR 0007) and the zone holding the domain.
+// domainInputs resolves what custom domains (api.domain, aws sites' domain) need before
+// the program runs: the Cloudflare token (ADR 0007) and the zone holding each domain.
 func domainInputs(ctx context.Context, app config.App, stage string, in *Inputs) error {
-	if app.API == nil || app.API.Domain == "" {
-		return nil
+	var domains []string
+	if app.API != nil && app.API.Domain != "" {
+		domains = append(domains, app.API.Domain)
+	}
+	for _, name := range AWSSites(app, stage) {
+		if d := app.Sites[name].Domain; d != "" {
+			domains = append(domains, d)
+		}
 	}
 	cfg, err := AWSConfig(ctx, app)
 	if err != nil {
 		return err
 	}
 	r := creds.Resolver{Store: creds.SSM{Client: ssm.NewFromConfig(cfg)}, App: app.Name, Stage: stage, Ask: Ask}
+	if len(domains) == 0 {
+		// A domain removed from slsv.yml still has DNS records in state to delete: pass the
+		// token along when one is around, without asking for it.
+		r.Ask = nil
+		in.CloudflareToken, _ = r.Get(ctx, creds.Cloudflare)
+		return nil
+	}
 	if in.CloudflareToken, err = r.Get(ctx, creds.Cloudflare); err != nil {
 		return err
 	}
-	in.ZoneID, err = cloudflareZone(ctx, in.CloudflareToken, app.API.Domain)
-	return err
+	in.Zones = map[string]string{}
+	for _, d := range domains {
+		if in.Zones[d], err = cloudflareZone(ctx, in.CloudflareToken, d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureStateBucket(ctx context.Context, c *s3.Client, bucket, region string) error {

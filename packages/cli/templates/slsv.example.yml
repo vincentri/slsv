@@ -175,6 +175,8 @@ workers:
 
 sites:
   # Web apps served to browsers. No framework field: the provider decides how it's served.
+  # Builds and dev servers get the stage's API URL as SLSV_API_URL, VITE_SLSV_API_URL and
+  # NEXT_PUBLIC_SLSV_API_URL. `slsv dev` runs every site's dev server next to the backend.
   web:
     path: ./frontend                   # REQUIRED: the site's project folder
     provider: vercel                   # SSR, server actions, ISR — Vercel detects the framework and

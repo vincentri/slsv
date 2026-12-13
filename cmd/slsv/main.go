@@ -147,8 +147,13 @@ func runCloud(cmd string, args []string) int {
 		var out engine.Outputs
 		out, err = engine.Deploy(ctx, app, dir, *stage, *allowDelete, progress)
 		result["outputs"] = out
-		if err == nil && out.APIURL != "" && !*asJSON {
-			fmt.Println("API ->", out.APIURL)
+		if err == nil && !*asJSON {
+			if out.APIURL != "" {
+				fmt.Println("API ->", out.APIURL)
+			}
+			for name, url := range out.Sites {
+				fmt.Printf("%s -> %s\n", name, url)
+			}
 		}
 	case "destroy":
 		err = engine.Destroy(ctx, app, dir, *stage, *allowDelete, progress)

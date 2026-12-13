@@ -34,7 +34,8 @@ type Inputs struct {
 	// Custom domain DNS (cloud stages with api.domain), resolved before Pulumi runs: the
 	// Cloudflare token (handed to Pulumi through its environment, never the program) and the
 	// zone holding the domain.
-	CloudflareToken, ZoneID string
+	CloudflareToken string
+	Zones           map[string]string // custom domain -> its Cloudflare zone id
 }
 
 // Program builds every resource of app for stage.
@@ -55,7 +56,10 @@ func Program(app config.App, stage string, in Inputs) pulumi.RunFunc {
 				return err
 			}
 		}
-		return d.functions()
+		if err := d.functions(); err != nil {
+			return err
+		}
+		return d.sites()
 	}
 }
 
@@ -68,6 +72,9 @@ type deployer struct {
 	env       pulumi.StringMap        // env contract every function gets
 	queueARNs map[string]pulumi.StringOutput
 
+	cf         pulumi.ResourceOption                                         // Cloudflare provider, see cloudflare()
+	awsArgs    aws.ProviderArgs                                              // the cloud stage's AWS provider settings
+	east       []pulumi.ResourceOption                                       // us-east-1 provider, see usEast1()
 	grants     struct{ queues, tables, buckets, secrets pulumi.StringArray } // ARNs functions may use
 	bucketIDs  map[string]pulumi.IDOutput
 	bucketARNs map[string]pulumi.StringOutput
@@ -99,7 +106,26 @@ func (d *deployer) useAWS() error {
 		return err
 	}
 	d.opts = []pulumi.ResourceOption{pulumi.Provider(p)}
+	d.awsArgs = *args
 	return nil
+}
+
+// usEast1 is the AWS provider for us-east-1, where CloudFront needs its certificates.
+// It's created on first use and shared by every site.
+func (d *deployer) usEast1() ([]pulumi.ResourceOption, error) {
+	if d.in.Region == "us-east-1" {
+		return d.opts, nil
+	}
+	if d.east == nil {
+		args := d.awsArgs
+		args.Region = pulumi.String("us-east-1")
+		p, err := aws.NewProvider(d.ctx, "us-east-1", &args)
+		if err != nil {
+			return nil, err
+		}
+		d.east = []pulumi.ResourceOption{pulumi.Provider(p)}
+	}
+	return d.east, nil
 }
 
 func (d *deployer) useFloci() error {

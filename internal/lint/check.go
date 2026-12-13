@@ -38,6 +38,12 @@ func Check(app config.App, dir, stage string) []config.Problem {
 	ps = append(ps, typecheck(dir)...)
 	if stage != "local" {
 		ps = append(ps, awsNativeUnreachable(app, stage)...)
+		for name := range app.Sites {
+			if b := app.Name + "-" + stage + "-site-" + name; len(b) > 63 {
+				ps = append(ps, config.Problem{Path: "sites." + name, Message: fmt.Sprintf("bucket name %s is longer than S3's 63 characters", b),
+					Hint: "shorten the app, stage or site name"})
+			}
+		}
 		if app.AWS.Region == "" {
 			ps = append(ps, config.Problem{Path: "aws.region", Message: fmt.Sprintf("stage %s needs an AWS region", stage),
 				Hint: "set aws.region (e.g. under stages." + stage + ".aws) so every deploy targets the same region and state"})

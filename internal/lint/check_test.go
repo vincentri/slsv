@@ -219,3 +219,14 @@ func TestCloudStagesNeedAnAWSRegion(t *testing.T) {
 	}
 	assertProblem(t, errorsOnly(Check(app, dir, "prod")), "aws.region", "region")
 }
+
+func TestSiteBucketNamesFitS3(t *testing.T) {
+	app, dir := project(t, map[string]string{"slsv.yml": `
+app: a-rather-long-application-name
+provider: aws
+aws: { region: eu-west-1 }
+sites:
+  marketing-website: { path: web, build: "true", output: dist }
+`})
+	assertProblem(t, errorsOnly(Check(app, dir, "production")), "sites.marketing-website", "63")
+}
