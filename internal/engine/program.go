@@ -64,8 +64,10 @@ type deployer struct {
 	bucketARNs map[string]pulumi.StringOutput
 }
 
-// name is the physical name of a resource: <app>-<stage>-<name>.
-func (d *deployer) name(n string) string { return d.app.Name + "-" + d.stage + "-" + n }
+// Name is the physical name of a resource: <app>-<stage>-<name>.
+func Name(app config.App, stage, n string) string { return app.Name + "-" + stage + "-" + n }
+
+func (d *deployer) name(n string) string { return Name(d.app, d.stage, n) }
 
 func (d *deployer) useFloci() error {
 	ep := pulumi.String(FlociURL)
