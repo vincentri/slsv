@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -46,6 +47,13 @@ func (m *mocks) NewResource(a pulumi.MockResourceArgs) (string, resource.Propert
 }
 
 func (m *mocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	switch a.Token {
+	case "aws:ec2/getVpc:getVpc":
+		return resource.PropertyMap{"id": resource.NewStringProperty("vpc-default")}, nil
+	case "aws:ec2/getSubnets:getSubnets":
+		return resource.PropertyMap{"ids": resource.NewArrayProperty([]resource.PropertyValue{
+			resource.NewStringProperty("subnet-a"), resource.NewStringProperty("subnet-b")})}, nil
+	}
 	return resource.PropertyMap{"accountId": resource.NewStringProperty("000000000000")}, nil
 }
 
@@ -62,7 +70,7 @@ func runWith(t *testing.T, yml, stage string, allowDelete bool) []recorded {
 		t.Fatalf("fixture: %+v", problems)
 	}
 	m := &mocks{}
-	in := Inputs{Artifacts: map[string]string{}, Secrets: map[string]string{},
+	in := Inputs{Artifacts: map[string]string{}, Secrets: map[string]string{}, WorkerImages: map[string]string{},
 		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }, Region: "eu-west-1", AllowDelete: allowDelete,
 		CloudflareToken: "cf-token", Zones: map[string]string{"api.shop.com": "zone-123", "docs.shop.com": "zone-123", "blog.shop.com": "zone-123"}}
 	for name := range app.Functions {
@@ -70,6 +78,9 @@ func runWith(t *testing.T, yml, stage string, allowDelete bool) []recorded {
 	}
 	for _, s := range app.Secrets {
 		in.Secrets[s] = "value-of-" + s
+	}
+	for name := range app.Workers {
+		in.WorkerImages[name] = "img-" + name
 	}
 	if err := pulumi.RunErr(Program(app, stage, in), pulumi.WithMocks(app.Name, stage, m)); err != nil {
 		t.Fatal(err)
@@ -623,5 +634,111 @@ sites:
 	rec := find(t, got, "cloudflare:index/dnsRecord:DnsRecord", "site-docs-domain")
 	if rec.Inputs["name"].StringValue() != "docs.shop.com" {
 		t.Errorf("dns %v", rec.Inputs)
+	}
+}
+
+func TestWorkersOnACloudStage(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+aws: { region: eu-west-1 }
+buckets:
+  videos: {}
+workers:
+  clipper:
+    image: ./worker
+    cpu: 2048
+    maxRuntime: 900
+    env: { HF_HOME: /models, BUCKET_VIDEOS: overridden }
+    aws: { ephemeralStorage: 100 }
+functions:
+  api: { handler: src/api.handler, runtime: node22 }
+  worker-clipper: { handler: src/api.handler, runtime: node22 }
+`, "prod")
+	find(t, got, "aws:ecs/cluster:Cluster", "workers")
+	repo := find(t, got, "aws:ecr/repository:Repository", "clipper")
+	if repo.Inputs["name"].StringValue() != "shop-prod-clipper" || !repo.Inputs["forceDelete"].BoolValue() {
+		t.Errorf("repo %v", repo.Inputs)
+	}
+	td := find(t, got, "aws:ecs/taskDefinition:TaskDefinition", "clipper")
+	if td.Inputs["family"].StringValue() != "shop-prod-clipper" || td.Inputs["cpu"].StringValue() != "2048" ||
+		td.Inputs["memory"].StringValue() != "4096" || td.Inputs["networkMode"].StringValue() != "awsvpc" {
+		t.Errorf("task definition %v", td.Inputs)
+	}
+	if v := fmt.Sprint(td.Inputs["runtimePlatform"]); !strings.Contains(v, "ARM64") {
+		t.Errorf("runtimePlatform %s", v)
+	}
+	if v := fmt.Sprint(td.Inputs["ephemeralStorage"]); !strings.Contains(v, "100") {
+		t.Errorf("ephemeralStorage %s", v)
+	}
+	var containers []map[string]any
+	if err := json.Unmarshal([]byte(td.Inputs["containerDefinitions"].StringValue()), &containers); err != nil || len(containers) != 1 {
+		t.Fatalf("containers %v %v", containers, err)
+	}
+	c := containers[0]
+	if c["name"] != "app" || !strings.HasSuffix(fmt.Sprint(c["image"]), "/shop-prod-clipper:img-clipper") {
+		t.Errorf("container %v", c)
+	}
+	envs := map[string]string{}
+	for _, e := range c["environment"].([]any) {
+		kv := e.(map[string]any)
+		envs[kv["name"].(string)] = kv["value"].(string)
+	}
+	if envs["SLSV_MAX_RUNTIME"] != "900" || envs["HF_HOME"] != "/models" || envs["SLSV_STAGE"] != "prod" ||
+		envs["BUCKET_VIDEOS"] != "shop-prod-videos" {
+		t.Errorf("worker env (slsv bindings must win over env:): %v", envs)
+	}
+	if !strings.Contains(fmt.Sprint(c["logConfiguration"]), "awslogs") {
+		t.Errorf("logs %v", c["logConfiguration"])
+	}
+	find(t, got, "aws:ec2/securityGroup:SecurityGroup", "workers")
+
+	spec := map[string]any{}
+	raw := env(t, find(t, got, "aws:lambda/function:Function", "api"))["WORKER_CLIPPER"].StringValue()
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		t.Fatalf("WORKER_CLIPPER %q: %v", raw, err)
+	}
+	if spec["container"] != "app" || spec["cluster"] != "shop-prod-workers" || !strings.Contains(fmt.Sprint(spec["subnets"]), "subnet-a") ||
+		spec["assignPublicIp"] != true || len(spec["securityGroups"].([]any)) != 1 {
+		t.Errorf("spec %v", spec)
+	}
+	fp := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue()
+	if !strings.Contains(fp, "ecs:RunTask") || !strings.Contains(fp, "iam:PassRole") {
+		t.Errorf("functions must be able to start workers: %s", fp)
+	}
+	wp := find(t, got, "aws:iam/rolePolicy:RolePolicy", "workers-data").Inputs["policy"].StringValue()
+	if !strings.Contains(wp, "s3:PutObject") {
+		t.Errorf("workers get the same data grants: %s", wp)
+	}
+}
+
+func TestWorkersOnLocalUseFlocisDefaultVPC(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+workers:
+  clipper: { image: ./worker, aws: { vpc: { subnets: [subnet-x] } } }
+functions:
+  api: { handler: src/api.handler, runtime: node22 }
+`, "local")
+	raw := env(t, find(t, got, "aws:lambda/function:Function", "api"))["WORKER_CLIPPER"].StringValue()
+	if strings.Contains(raw, "subnet-x") || !strings.Contains(raw, "subnet-a") {
+		t.Errorf("local uses Floci's default VPC, never the cloud subnets: %s", raw)
+	}
+}
+
+func TestWorkerOwnVPC(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+aws: { region: eu-west-1 }
+workers:
+  clipper: { image: ./worker, aws: { vpc: { subnets: [subnet-x], securityGroups: [sg-1], assignPublicIp: false } } }
+functions:
+  api: { handler: src/api.handler, runtime: node22 }
+`, "prod")
+	raw := env(t, find(t, got, "aws:lambda/function:Function", "api"))["WORKER_CLIPPER"].StringValue()
+	if !strings.Contains(raw, "subnet-x") || !strings.Contains(raw, "sg-1") || !strings.Contains(raw, `"assignPublicIp":false`) {
+		t.Errorf("spec %s", raw)
 	}
 }

@@ -28,11 +28,23 @@ func classify(app config.App, dir string, paths []string) action {
 		if filepath.Dir(p) == dir && (base == "slsv.yml" || envFile.MatchString(base)) {
 			return redeploy
 		}
+		if inWorker(app, dir, p) {
+			return redeploy // rebuild and push the image; hot swap only covers functions
+		}
 		if !ignored(app, dir, p) {
 			out = swap
 		}
 	}
 	return out
+}
+
+func inWorker(app config.App, dir, p string) bool {
+	for _, w := range app.Workers {
+		if r, err := filepath.Rel(filepath.Join(dir, w.Image), p); err == nil && !strings.HasPrefix(r, "..") {
+			return true
+		}
+	}
+	return false
 }
 
 // ignored is true for paths that never affect deployed functions: deps, VCS, slsv's own

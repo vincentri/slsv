@@ -123,7 +123,12 @@ func prepare(ctx context.Context, app config.App, dir, stage string, allowDelete
 	if err != nil {
 		return auto.Stack{}, err
 	}
-	in := Inputs{Artifacts: artifacts, Secrets: secrets, ContainerIP: containerIP, AllowDelete: allowDelete}
+	images, err := buildWorkers(app, dir, stage)
+	if err != nil {
+		return auto.Stack{}, err
+	}
+	in := Inputs{Artifacts: artifacts, Secrets: secrets, ContainerIP: containerIP, AllowDelete: allowDelete,
+		WorkerImages: images, Push: dockerPush}
 	if stage != "local" {
 		if err := domainInputs(ctx, app, stage, &in); err != nil {
 			return auto.Stack{}, err
@@ -189,9 +194,6 @@ func collectChanges(ch <-chan events.EngineEvent, done chan<- []Change) {
 // notDeployedYet lists declared sections the engine doesn't build yet.
 func notDeployedYet(app config.App) []string {
 	var out []string
-	if len(app.Workers) > 0 {
-		out = append(out, "workers (SLSV-17)")
-	}
 	for _, name := range sortedKeys(app.Sites) {
 		if p := cmp.Or(app.Sites[name].Provider, app.Provider); p != "aws" {
 			out = append(out, fmt.Sprintf("sites.%s on %s (SLSV-9)", name, p))

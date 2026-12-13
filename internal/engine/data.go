@@ -13,11 +13,11 @@ import (
 	"github.com/vincentri/slsv/internal/config"
 )
 
-// dataPolicy grants functions the data actions they need on exactly this stage's resources.
-// One shared role keeps IAM to a single policy.
+// dataPolicy grants role (functions' or workers') the data actions they need on exactly this
+// stage's resources; startWorkers adds what worker('x').run() needs.
 // ponytail: stage-wide, not per-function least privilege; split per function if a security
 // review asks for it.
-func (d *deployer) dataPolicy(role *iam.Role) error {
+func (d *deployer) dataPolicy(id string, role *iam.Role, startWorkers bool) error {
 	statements := pulumi.Array{pulumi.Map{"Effect": pulumi.String("Allow"), "Action": pulumi.String("events:PutEvents"),
 		"Resource": pulumi.String("arn:aws:events:*:*:event-bus/default")}}
 	for _, g := range []struct {
@@ -34,7 +34,12 @@ func (d *deployer) dataPolicy(role *iam.Role) error {
 				"Action": pulumi.ToStringArray(g.actions), "Resource": g.arns})
 		}
 	}
-	_, err := iam.NewRolePolicy(d.ctx, "functions-data", &iam.RolePolicyArgs{
+	if startWorkers && len(d.grants.taskDefinitions) > 0 {
+		statements = append(statements,
+			pulumi.Map{"Effect": pulumi.String("Allow"), "Action": pulumi.String("ecs:RunTask"), "Resource": d.grants.taskDefinitions},
+			pulumi.Map{"Effect": pulumi.String("Allow"), "Action": pulumi.String("iam:PassRole"), "Resource": d.grants.workerRoles})
+	}
+	_, err := iam.NewRolePolicy(d.ctx, id, &iam.RolePolicyArgs{
 		Role:   role.Name,
 		Policy: pulumi.JSONMarshal(pulumi.Map{"Version": pulumi.String("2012-10-17"), "Statement": statements}),
 	}, d.opts...)

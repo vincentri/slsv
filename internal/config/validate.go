@@ -38,6 +38,20 @@ var Hosts = map[string][]string{
 	"neon":    {"postgres"},
 }
 
+// Size is the worker's Fargate CPU units and memory (MB), with their defaults: 1 vCPU and the
+// smallest memory that CPU allows.
+func (w Worker) Size() (cpu, memory int) {
+	cpu = 1024
+	if w.CPU != nil {
+		cpu = *w.CPU
+	}
+	memory = fargateMemory[cpu][0]
+	if w.Memory != nil {
+		memory = *w.Memory
+	}
+	return cpu, memory
+}
+
 // fargateMemory maps each Fargate CPU size to its allowed memory: min, max, step (MB).
 var fargateMemory = map[int][3]int{
 	256: {512, 2048, 512}, 512: {1024, 4096, 1024}, 1024: {2048, 8192, 1024},
@@ -152,6 +166,12 @@ func (app App) validate() []Problem {
 	}
 	for name, w := range app.Workers {
 		path := "workers." + name
+		if !appName.MatchString(name) {
+			ps.add(path, fmt.Sprintf("worker name %q must use lowercase letters, digits and dashes, starting with a letter", name), "it names the worker's image repository")
+		}
+		if w.AWS.VPC != nil && len(w.AWS.VPC.Subnets) == 0 {
+			ps.add(path+".aws.vpc.subnets", "at least one subnet is required with aws.vpc", "omit aws.vpc to run in the default VPC")
+		}
 		ps.hosted(path, "", app.Provider, "workers")
 		if w.Image == "" {
 			ps.add(path+".image", "image is required", "a folder containing a Dockerfile, e.g. `image: ./worker`")

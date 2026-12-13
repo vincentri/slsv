@@ -457,3 +457,15 @@ sites:
 `))
 	assertProblem(t, problems, "sites.Web_App", "lowercase")
 }
+
+func TestWorkerNamesAndVPCs(t *testing.T) {
+	_, problems := Parse([]byte(`
+app: shop
+provider: aws
+workers:
+  Clipper: { image: ./w }
+  ok: { image: ./w, aws: { vpc: { assignPublicIp: false } } }
+`))
+	assertProblem(t, problems, "workers.Clipper", "lowercase")
+	assertProblem(t, problems, "workers.ok.aws.vpc.subnets", "at least one subnet")
+}

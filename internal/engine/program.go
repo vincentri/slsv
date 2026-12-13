@@ -30,7 +30,11 @@ type Inputs struct {
 	// ContainerIP resolves a Floci sibling container's bridge IP (local stage only).
 	ContainerIP func(name string) (string, error)
 	Region      string // AWS region of a cloud stage
-	AllowDelete bool   // --allow-delete: data stores may be deleted or replaced
+	// WorkerImages maps each worker to the id of its locally built image; Push uploads one to
+	// ECR (nil in tests: nothing is pushed).
+	WorkerImages map[string]string
+	Push         func(image, ref string, login RegistryLogin) error
+	AllowDelete  bool // --allow-delete: data stores may be deleted or replaced
 	// Custom domain DNS (cloud stages with api.domain), resolved before Pulumi runs: the
 	// Cloudflare token (handed to Pulumi through its environment, never the program) and the
 	// zone holding the domain.
@@ -51,7 +55,7 @@ func Program(app config.App, stage string, in Inputs) pulumi.RunFunc {
 		}
 		d.env = d.baseEnv()
 		d.queueARNs = map[string]pulumi.StringOutput{}
-		for _, step := range []func() error{d.queues, d.tables, d.buckets, d.secrets, d.sqlDatabases, d.caches} {
+		for _, step := range []func() error{d.queues, d.tables, d.buckets, d.secrets, d.sqlDatabases, d.caches, d.workers} {
 			if err := step(); err != nil {
 				return err
 			}
@@ -69,13 +73,14 @@ type deployer struct {
 	stage     string
 	in        Inputs
 	opts      []pulumi.ResourceOption // provider for every AWS resource
+	invoke    []pulumi.InvokeOption   // same provider, for data source lookups
 	env       pulumi.StringMap        // env contract every function gets
 	queueARNs map[string]pulumi.StringOutput
 
-	cf         pulumi.ResourceOption                                         // Cloudflare provider, see cloudflare()
-	awsArgs    aws.ProviderArgs                                              // the cloud stage's AWS provider settings
-	east       []pulumi.ResourceOption                                       // us-east-1 provider, see usEast1()
-	grants     struct{ queues, tables, buckets, secrets pulumi.StringArray } // ARNs functions may use
+	cf         pulumi.ResourceOption                                                                       // Cloudflare provider, see cloudflare()
+	awsArgs    aws.ProviderArgs                                                                            // the cloud stage's AWS provider settings
+	east       []pulumi.ResourceOption                                                                     // us-east-1 provider, see usEast1()
+	grants     struct{ queues, tables, buckets, secrets, taskDefinitions, workerRoles pulumi.StringArray } // ARNs functions may use
 	bucketIDs  map[string]pulumi.IDOutput
 	bucketARNs map[string]pulumi.StringOutput
 }
@@ -105,7 +110,7 @@ func (d *deployer) useAWS() error {
 	if err != nil {
 		return err
 	}
-	d.opts = []pulumi.ResourceOption{pulumi.Provider(p)}
+	d.opts, d.invoke = []pulumi.ResourceOption{pulumi.Provider(p)}, []pulumi.InvokeOption{pulumi.Provider(p)}
 	d.awsArgs = *args
 	return nil
 }
@@ -141,13 +146,13 @@ func (d *deployer) useFloci() error {
 		DefaultTags:               &aws.ProviderDefaultTagsArgs{Tags: pulumi.ToStringMap(d.app.Tags)},
 		Endpoints: aws.ProviderEndpointArray{aws.ProviderEndpointArgs{
 			Apigatewayv2: ep, Cloudwatchevents: ep, Cloudwatchlogs: ep, Dynamodb: ep, Elasticache: ep,
-			Iam: ep, Lambda: ep, Rds: ep, S3: ep, Secretsmanager: ep, Sqs: ep, Sts: ep,
+			Ec2: ep, Ecr: ep, Ecs: ep, Iam: ep, Lambda: ep, Rds: ep, S3: ep, Secretsmanager: ep, Sqs: ep, Sts: ep,
 		}},
 	})
 	if err != nil {
 		return err
 	}
-	d.opts = []pulumi.ResourceOption{pulumi.Provider(p)}
+	d.opts, d.invoke = []pulumi.ResourceOption{pulumi.Provider(p)}, []pulumi.InvokeOption{pulumi.Provider(p)}
 	return nil
 }
 
@@ -179,7 +184,7 @@ func (d *deployer) functions() error {
 	}, d.opts...); err != nil {
 		return err
 	}
-	if err := d.dataPolicy(role); err != nil {
+	if err := d.dataPolicy("functions-data", role, true); err != nil {
 		return err
 	}
 

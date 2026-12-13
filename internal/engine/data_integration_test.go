@@ -311,3 +311,34 @@ sites:
 		t.Errorf("b.js: %d", code)
 	}
 }
+
+// A function starts a worker; the worker writes its payload to a bucket through the env
+// contract (BUCKET_OUT, AWS_ENDPOINT_URL).
+func TestWorkerRunsOnFloci(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker not installed")
+	}
+	dir := t.TempDir()
+	for n, b := range map[string]string{
+		"slsv.yml": `
+app: itworker
+provider: aws
+buckets:
+  out: {}
+workers:
+  echo: { image: worker }
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /run }] }
+`,
+		"src/api.ts":        `import { worker } from "@slsv/sdk"; export const handler = async () => ({ statusCode: 200, body: JSON.stringify(await worker("echo").run({ hello: "from-worker" })) });`,
+		"worker/Dockerfile": "FROM curlimages/curl:8.11.1\nCMD [\"sh\", \"-c\", \"curl -sf -X PUT --data \\\"$SLSV_PAYLOAD\\\" \\\"$AWS_ENDPOINT_URL/$BUCKET_OUT/job.json\\\"\"]\n",
+	} {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(b), 0o644)
+	}
+	linkSDK(t, dir)
+	out := deploy(t, dir)
+	poll(t, out.APIURL+"/run", "jobId")
+	poll(t, FlociURL+"/itworker-local-out/job.json", "from-worker")
+}
