@@ -1,5 +1,7 @@
 app: demo
 provider: aws # required: where resources run unless a resource sets its own provider
+aws:
+  region: us-east-1 # required for cloud stages: where resources and slsv's state live
 
 functions:
   api:

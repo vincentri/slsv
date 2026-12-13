@@ -15,6 +15,7 @@ import (
 type recorded struct {
 	Type, Name string
 	Inputs     resource.PropertyMap
+	Protect    bool
 }
 
 type mocks struct {
@@ -24,7 +25,7 @@ type mocks struct {
 
 func (m *mocks) NewResource(a pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
 	m.mu.Lock()
-	m.got = append(m.got, recorded{a.TypeToken, a.Name, a.Inputs})
+	m.got = append(m.got, recorded{a.TypeToken, a.Name, a.Inputs, a.RegisterRPC != nil && a.RegisterRPC.GetProtect()})
 	m.mu.Unlock()
 	out := a.Inputs.Copy()
 	out["arn"] = resource.NewStringProperty("arn:aws:mock:::" + a.Name)
@@ -45,13 +46,18 @@ func (m *mocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
 // run executes Program against mocks and returns every registered resource.
 func run(t *testing.T, yml, stage string) []recorded {
 	t.Helper()
+	return runWith(t, yml, stage, false)
+}
+
+func runWith(t *testing.T, yml, stage string, allowDelete bool) []recorded {
+	t.Helper()
 	app, problems := config.ParseStage([]byte(yml), stage)
 	if len(problems) != 0 {
 		t.Fatalf("fixture: %+v", problems)
 	}
 	m := &mocks{}
 	in := Inputs{Artifacts: map[string]string{}, Secrets: map[string]string{},
-		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }}
+		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }, Region: "eu-west-1", AllowDelete: allowDelete}
 	for name := range app.Functions {
 		in.Artifacts[name] = "/tmp/" + name + ".zip"
 	}
@@ -163,7 +169,7 @@ functions:
 
 	pol := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data")
 	doc := pol.Inputs["policy"].StringValue()
-	if !strings.Contains(doc, "sqs:SendMessage") || !strings.Contains(doc, "arn:aws:sqs:*:*:shop-local-*") {
+	if !strings.Contains(doc, "sqs:SendMessage") || !strings.Contains(doc, `"arn:aws:mock:::orders"`) || !strings.Contains(doc, `"arn:aws:mock:::emails"`) || strings.Contains(doc, "*:*:shop-local-*") {
 		t.Errorf("policy %s", doc)
 	}
 }
@@ -199,7 +205,7 @@ functions:
 	if v := env(t, find(t, got, "aws:lambda/function:Function", "api"))["DATABASE_ORDERS"].StringValue(); v != "shop-local-orders" {
 		t.Errorf("DATABASE_ORDERS = %q", v)
 	}
-	if doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue(); !strings.Contains(doc, "dynamodb:Query") || !strings.Contains(doc, "table/shop-local-*") {
+	if doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue(); !strings.Contains(doc, "dynamodb:Query") || !strings.Contains(doc, `"arn:aws:mock:::orders"`) || !strings.Contains(doc, `"arn:aws:mock:::orders/index/*"`) {
 		t.Errorf("policy %s", doc)
 	}
 }
@@ -236,7 +242,7 @@ functions:
 		t.Errorf("notification %v", lf)
 	}
 	find(t, got, "aws:lambda/permission:Permission", "thumbs-upload")
-	if doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue(); !strings.Contains(doc, "arn:aws:s3:::shop-local-*") {
+	if doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue(); !strings.Contains(doc, `"arn:aws:mock:::uploads/*"`) || !strings.Contains(doc, `"arn:aws:mock:::avatars"`) || strings.Contains(doc, "shop-local-*") {
 		t.Errorf("policy %s", doc)
 	}
 }
@@ -281,7 +287,7 @@ functions:
 		}
 	}
 	doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue()
-	if !strings.Contains(doc, "secretsmanager:GetSecretValue") || !strings.Contains(doc, "events:PutEvents") {
+	if !strings.Contains(doc, `"arn:aws:mock:::STRIPE_KEY"`) || !strings.Contains(doc, "events:PutEvents") {
 		t.Errorf("policy %s", doc)
 	}
 }
@@ -348,5 +354,126 @@ functions:
 	tags := find(t, got, "pulumi:providers:aws", "floci").Inputs["defaultTags"]
 	if !strings.Contains(fmt.Sprint(tags), "core") {
 		t.Errorf("default tags %v", tags)
+	}
+}
+
+func TestCloudStageUsesTheStageProfileAndRealEndpoints(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+tags: { team: core }
+stages:
+  prod:
+    aws: { profile: acme-prod }
+queues:
+  jobs: {}
+functions:
+  api:
+    handler: src/api.handler
+    runtime: node22
+    http: [{ method: GET, path: /health }]
+`, "prod")
+	p := find(t, got, "pulumi:providers:aws", "aws")
+	if p.Inputs["profile"].StringValue() != "acme-prod" || p.Inputs["region"].StringValue() != "eu-west-1" {
+		t.Errorf("provider %v", p.Inputs)
+	}
+	if !strings.Contains(fmt.Sprint(p.Inputs["defaultTags"]), "core") {
+		t.Errorf("default tags %v", p.Inputs["defaultTags"])
+	}
+	for _, r := range got {
+		if r.Type == "pulumi:providers:aws" && r.Name == "floci" {
+			t.Fatal("cloud stage must not use Floci")
+		}
+	}
+	e := env(t, find(t, got, "aws:lambda/function:Function", "api"))
+	if _, ok := e["AWS_ENDPOINT_URL"]; ok {
+		t.Error("AWS_ENDPOINT_URL must only be set on the local stage")
+	}
+	if v := e["QUEUE_JOBS"].StringValue(); strings.Contains(v, "host.docker.internal") {
+		t.Errorf("QUEUE_JOBS = %q", v)
+	}
+	if find(t, got, "aws:lambda/function:Function", "api").Inputs["name"].StringValue() != "shop-prod-api" {
+		t.Error("function name")
+	}
+}
+
+func TestAPICorsAndAuthorizer(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+api:
+  cors: { origins: ["https://shop.com"], credentials: true, headers: [authorization] }
+  auth: { function: authorizer, ttl: 60 }
+functions:
+  api:
+    handler: src/api.handler
+    runtime: node22
+    http:
+      - { method: GET, path: /orders }
+      - { method: GET, path: /health, auth: false }
+  authorizer: { handler: src/auth.handler, runtime: node22 }
+`, "local")
+	cors := find(t, got, "aws:apigatewayv2/api:Api", "http").Inputs["corsConfiguration"].ObjectValue()
+	if cors["allowOrigins"].ArrayValue()[0].StringValue() != "https://shop.com" || !cors["allowCredentials"].BoolValue() ||
+		cors["allowMethods"].ArrayValue()[0].StringValue() != "*" || cors["allowHeaders"].ArrayValue()[0].StringValue() != "authorization" {
+		t.Errorf("cors %v", cors)
+	}
+	a := find(t, got, "aws:apigatewayv2/authorizer:Authorizer", "http")
+	if a.Inputs["authorizerType"].StringValue() != "REQUEST" || a.Inputs["authorizerResultTtlInSeconds"].NumberValue() != 60 ||
+		!a.Inputs["enableSimpleResponses"].BoolValue() || a.Inputs["authorizerPayloadFormatVersion"].StringValue() != "2.0" {
+		t.Errorf("authorizer %v", a.Inputs)
+	}
+	find(t, got, "aws:lambda/permission:Permission", "authorizer-authorize")
+	if v := find(t, got, "aws:apigatewayv2/route:Route", "api-GET-/orders").Inputs["authorizationType"].StringValue(); v != "CUSTOM" {
+		t.Errorf("guarded route authorizationType %q", v)
+	}
+	if v, ok := find(t, got, "aws:apigatewayv2/route:Route", "api-GET-/health").Inputs["authorizationType"]; ok && v.StringValue() == "CUSTOM" {
+		t.Error("auth: false route must be public")
+	}
+}
+
+func TestAPIWithoutCorsBlockIsOpen(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /x }] }
+`, "local")
+	cors := find(t, got, "aws:apigatewayv2/api:Api", "http").Inputs["corsConfiguration"].ObjectValue()
+	if cors["allowOrigins"].ArrayValue()[0].StringValue() != "*" {
+		t.Errorf("cors %v", cors)
+	}
+}
+
+func TestCloudDataStoresAreProtectedUnlessDeletesAreAllowed(t *testing.T) {
+	yml := `
+app: shop
+provider: aws
+queues:
+  jobs: {}
+buckets:
+  uploads: {}
+databases:
+  items: { type: dynamodb, partitionKey: { name: id, type: S } }
+functions:
+  api: { handler: src/api.handler, runtime: node22 }
+`
+	for _, c := range []struct {
+		stage   string
+		allow   bool
+		protect bool
+	}{{"prod", false, true}, {"prod", true, false}, {"local", false, false}} {
+		got := runWith(t, yml, c.stage, c.allow)
+		for _, r := range []recorded{
+			find(t, got, "aws:sqs/queue:Queue", "jobs"), find(t, got, "aws:s3/bucket:Bucket", "uploads"),
+			find(t, got, "aws:dynamodb/table:Table", "items"),
+		} {
+			if r.Protect != c.protect {
+				t.Errorf("%s allow=%v: %s protect=%v", c.stage, c.allow, r.Name, r.Protect)
+			}
+		}
+		if find(t, got, "aws:lambda/function:Function", "api").Protect {
+			t.Error("functions are never protected")
+		}
 	}
 }

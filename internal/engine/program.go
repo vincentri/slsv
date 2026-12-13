@@ -29,16 +29,20 @@ type Inputs struct {
 	Secrets   map[string]string // secret name -> value
 	// ContainerIP resolves a Floci sibling container's bridge IP (local stage only).
 	ContainerIP func(name string) (string, error)
+	Region      string // AWS region of a cloud stage
+	AllowDelete bool   // --allow-delete: data stores may be deleted or replaced
 }
 
 // Program builds every resource of app for stage.
 func Program(app config.App, stage string, in Inputs) pulumi.RunFunc {
 	return func(ctx *pulumi.Context) error {
 		d := &deployer{ctx: ctx, app: app, stage: stage, in: in}
+		useProvider := d.useAWS
 		if stage == "local" {
-			if err := d.useFloci(); err != nil {
-				return err
-			}
+			useProvider = d.useFloci
+		}
+		if err := useProvider(); err != nil {
+			return err
 		}
 		d.env = d.baseEnv()
 		d.queueARNs = map[string]pulumi.StringOutput{}
@@ -60,6 +64,7 @@ type deployer struct {
 	env       pulumi.StringMap        // env contract every function gets
 	queueARNs map[string]pulumi.StringOutput
 
+	grants     struct{ queues, tables, buckets, secrets pulumi.StringArray } // ARNs functions may use
 	bucketIDs  map[string]pulumi.IDOutput
 	bucketARNs map[string]pulumi.StringOutput
 }
@@ -67,7 +72,31 @@ type deployer struct {
 // Name is the physical name of a resource: <app>-<stage>-<name>.
 func Name(app config.App, stage, n string) string { return app.Name + "-" + stage + "-" + n }
 
+// dataOpts are the options for data stores. On cloud stages Pulumi itself refuses to delete
+// or replace them (protect) unless --allow-delete; local data is disposable.
+func (d *deployer) dataOpts() []pulumi.ResourceOption {
+	return append(d.opts[:len(d.opts):len(d.opts)], pulumi.Protect(d.stage != "local" && !d.in.AllowDelete))
+}
+
 func (d *deployer) name(n string) string { return Name(d.app, d.stage, n) }
+
+// useAWS deploys a cloud stage to the account of its `aws.profile` (or the ambient AWS
+// credentials when unset).
+func (d *deployer) useAWS() error {
+	args := &aws.ProviderArgs{
+		Region:      pulumi.String(d.in.Region),
+		DefaultTags: &aws.ProviderDefaultTagsArgs{Tags: pulumi.ToStringMap(d.app.Tags)},
+	}
+	if d.app.AWS.Profile != "" {
+		args.Profile = pulumi.String(d.app.AWS.Profile)
+	}
+	p, err := aws.NewProvider(d.ctx, "aws", args)
+	if err != nil {
+		return err
+	}
+	d.opts = []pulumi.ResourceOption{pulumi.Provider(p)}
+	return nil
+}
 
 func (d *deployer) useFloci() error {
 	ep := pulumi.String(FlociURL)
@@ -176,15 +205,20 @@ func (d *deployer) functions() error {
 				return err
 			}
 		}
+	}
+	// Routes come after every function exists: the authorizer is one of them.
+	var authorizer pulumi.IDOutput
+	for _, name := range sortedKeys(d.app.Functions) {
+		fn := d.app.Functions[name]
 		if len(fn.HTTP) == 0 {
 			continue
 		}
 		if api == nil {
-			if api, err = d.httpAPI(); err != nil {
+			if api, authorizer, err = d.httpAPI(fns); err != nil {
 				return err
 			}
 		}
-		if err := d.routes(api, name, fn, f); err != nil {
+		if err := d.routes(api, authorizer, name, fn, fns[name]); err != nil {
 			return err
 		}
 	}
@@ -206,18 +240,69 @@ func (d *deployer) functionEnv(fn config.Function) pulumi.StringMap {
 	return env
 }
 
-func (d *deployer) httpAPI() (*apigatewayv2.Api, error) {
+// httpAPI creates the HTTP API shared by every route, with its CORS and, when api.auth is
+// set, its Lambda authorizer (whose id it returns).
+func (d *deployer) httpAPI(fns map[string]*lambda.Function) (*apigatewayv2.Api, pulumi.IDOutput, error) {
+	settings := config.API{}
+	if d.app.API != nil {
+		settings = *d.app.API
+	}
+	// No cors block means open; each list left out of a block stays open too.
+	cors := config.CORS{}
+	if settings.CORS != nil {
+		cors = *settings.CORS
+	}
+	for _, l := range []*[]string{&cors.Origins, &cors.Methods, &cors.Headers} {
+		if len(*l) == 0 {
+			*l = []string{"*"}
+		}
+	}
 	api, err := apigatewayv2.NewApi(d.ctx, "http", &apigatewayv2.ApiArgs{
 		Name:         pulumi.String(d.name("http")),
 		ProtocolType: pulumi.String("HTTP"),
+		CorsConfiguration: &apigatewayv2.ApiCorsConfigurationArgs{
+			AllowOrigins:     pulumi.ToStringArray(cors.Origins),
+			AllowMethods:     pulumi.ToStringArray(cors.Methods),
+			AllowHeaders:     pulumi.ToStringArray(cors.Headers),
+			ExposeHeaders:    pulumi.ToStringArray(cors.ExposeHeaders),
+			AllowCredentials: pulumi.Bool(cors.Credentials),
+		},
 	}, d.opts...)
 	if err != nil {
-		return nil, err
+		return nil, pulumi.IDOutput{}, err
 	}
 	if _, err := apigatewayv2.NewStage(d.ctx, "http", &apigatewayv2.StageArgs{
 		ApiId: api.ID(), Name: pulumi.String("$default"), AutoDeploy: pulumi.Bool(true),
 	}, d.opts...); err != nil {
-		return nil, err
+		return nil, pulumi.IDOutput{}, err
+	}
+	var authorizer pulumi.IDOutput
+	if a := settings.Auth; a != nil {
+		fn := fns[a.Function]
+		sources := settings.AWS.IdentitySource
+		if len(sources) == 0 {
+			sources = []string{"$request.header.Authorization"}
+		}
+		au, err := apigatewayv2.NewAuthorizer(d.ctx, "http", &apigatewayv2.AuthorizerArgs{
+			ApiId:                          api.ID(),
+			Name:                           pulumi.String(a.Function),
+			AuthorizerType:                 pulumi.String("REQUEST"),
+			AuthorizerUri:                  fn.InvokeArn,
+			AuthorizerPayloadFormatVersion: pulumi.String("2.0"),
+			EnableSimpleResponses:          pulumi.Bool(true),
+			AuthorizerResultTtlInSeconds:   pulumi.Int(valueOr(a.TTL, 300)),
+			IdentitySources:                pulumi.ToStringArray(sources),
+		}, d.opts...)
+		if err != nil {
+			return nil, pulumi.IDOutput{}, err
+		}
+		if _, err := lambda.NewPermission(d.ctx, a.Function+"-authorize", &lambda.PermissionArgs{
+			Action: pulumi.String("lambda:InvokeFunction"), Function: fn.Name,
+			Principal: pulumi.String("apigateway.amazonaws.com"), SourceArn: pulumi.Sprintf("%s/authorizers/*", api.ExecutionArn),
+		}, d.opts...); err != nil {
+			return nil, pulumi.IDOutput{}, err
+		}
+		authorizer = au.ID()
 	}
 	url := api.ApiEndpoint
 	if d.stage == "local" {
@@ -227,10 +312,10 @@ func (d *deployer) httpAPI() (*apigatewayv2.Api, error) {
 		}).(pulumi.StringOutput)
 	}
 	d.ctx.Export("apiUrl", url)
-	return api, nil
+	return api, authorizer, nil
 }
 
-func (d *deployer) routes(api *apigatewayv2.Api, name string, fn config.Function, f *lambda.Function) error {
+func (d *deployer) routes(api *apigatewayv2.Api, authorizer pulumi.IDOutput, name string, fn config.Function, f *lambda.Function) error {
 	integ, err := apigatewayv2.NewIntegration(d.ctx, name, &apigatewayv2.IntegrationArgs{
 		ApiId:                api.ID(),
 		IntegrationType:      pulumi.String("AWS_PROXY"),
@@ -242,11 +327,16 @@ func (d *deployer) routes(api *apigatewayv2.Api, name string, fn config.Function
 	}
 	for _, r := range fn.HTTP {
 		key := r.Method + " " + r.Path
-		if _, err := apigatewayv2.NewRoute(d.ctx, fmt.Sprintf("%s-%s-%s", name, r.Method, r.Path), &apigatewayv2.RouteArgs{
+		args := &apigatewayv2.RouteArgs{
 			ApiId:    api.ID(),
 			RouteKey: pulumi.String(key),
 			Target:   pulumi.Sprintf("integrations/%s", integ.ID()),
-		}, d.opts...); err != nil {
+		}
+		if d.app.API != nil && d.app.API.Auth != nil && (r.Auth == nil || *r.Auth) {
+			args.AuthorizationType = pulumi.String("CUSTOM")
+			args.AuthorizerId = authorizer
+		}
+		if _, err := apigatewayv2.NewRoute(d.ctx, fmt.Sprintf("%s-%s-%s", name, r.Method, r.Path), args, d.opts...); err != nil {
 			return err
 		}
 	}

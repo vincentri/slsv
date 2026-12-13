@@ -41,7 +41,7 @@ func deploy(t *testing.T, dir string) Outputs {
 		t.Fatal(problems)
 	}
 	ctx := context.Background()
-	t.Cleanup(func() { Destroy(ctx, app, dir, "local", io.Discard) })
+	t.Cleanup(func() { Destroy(ctx, app, dir, "local", true, io.Discard) })
 	out, err := Up(ctx, app, dir, "local", os.Stdout)
 	if err != nil {
 		t.Fatal(err)
@@ -128,5 +128,118 @@ func TestDemoAppDeploysToFloci(t *testing.T) {
 	poll(t, out.APIURL+"/health", `"ok":true`)
 	if err := execSQL("postgres", "analytics", "SELECT 1 FROM clicks LIMIT 0;"); err != nil {
 		t.Fatalf("seed (schema.sql) didn't run: %v", err)
+	}
+}
+
+// A cloud stage, pointed at Floci through AWS_ENDPOINT_URL: exercises the S3 state backend,
+// the SSM passphrase and the real-AWS provider path without an AWS account.
+func TestCloudStageStateLivesInItsAccount(t *testing.T) {
+	if _, err := http.Get(FlociURL); err != nil {
+		t.Skip("Floci not running on :4566")
+	}
+	t.Setenv("AWS_ENDPOINT_URL", FlociURL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_REGION", "eu-west-3") // must be ignored: slsv.yml pins the region
+	t.Setenv("AWS_PROFILE", "")
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "src"), 0o755)
+	os.WriteFile(filepath.Join(dir, "src/api.ts"), []byte(`export const handler = async () => ({ statusCode: 200, body: "ok" });`), 0o644)
+	app, problems := config.ParseStage([]byte(`
+app: itcloud
+provider: aws
+aws: { region: us-east-1 }
+queues:
+  jobs: {}
+buckets:
+  files: {}
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /health }] }
+`), "staging")
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	ctx := context.Background()
+	out, err := Deploy(ctx, app, dir, "staging", false, os.Stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.APIURL == "" {
+		t.Error("no API URL")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".slsv", "state")); err == nil {
+		t.Error("cloud stage state must not be local")
+	}
+	resp, err := http.Get(FlociURL + "/slsv-itcloud-000000000000-us-east-1/.pulumi/stacks/slsv-itcloud/staging.json")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("state not in the app's bucket: %v %v", err, resp)
+	}
+	withoutQueue := app
+	withoutQueue.Queues = nil
+	if _, err := Deploy(ctx, withoutQueue, dir, "staging", false, io.Discard); err == nil || !strings.Contains(err.Error(), "jobs") {
+		t.Errorf("dropping a queue must need --allow-delete, got %v", err)
+	}
+	if err := Destroy(ctx, app, dir, "staging", false, io.Discard); err == nil || !strings.Contains(err.Error(), "--allow-delete") {
+		t.Errorf("destroy must need --allow-delete, got %v", err)
+	}
+	if _, err := Deploy(ctx, withoutQueue, dir, "staging", true, io.Discard); err != nil {
+		t.Fatalf("--allow-delete must drop the queue: %v", err)
+	}
+	put, _ := http.NewRequest("PUT", FlociURL+"/itcloud-staging-files/a.txt", strings.NewReader("data"))
+	if resp, err := http.DefaultClient.Do(put); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("put object: %v %v", err, resp)
+	}
+	if err := Destroy(ctx, withoutQueue, dir, "staging", true, io.Discard); err != nil {
+		t.Fatalf("destroy --allow-delete with a non-empty bucket: %v", err)
+	}
+}
+
+func TestAuthorizerAndCorsOnFloci(t *testing.T) {
+	dir := t.TempDir()
+	for n, b := range map[string]string{
+		"slsv.yml": `
+app: itauth
+provider: aws
+api:
+  cors: { origins: ["https://shop.com"] }
+  auth: { function: gate, ttl: 0 }
+functions:
+  api:
+    handler: src/api.handler
+    runtime: node22
+    http:
+      - { method: GET, path: /secret }
+      - { method: GET, path: /open, auth: false }
+  gate: { handler: src/gate.handler, runtime: node22 }
+`,
+		"src/api.ts":  `export const handler = async () => ({ statusCode: 200, body: "in" });`,
+		"src/gate.ts": `export const handler = async (e: any) => ({ isAuthorized: e.headers?.authorization === "letmein" });`,
+	} {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(b), 0o644)
+	}
+	out := deploy(t, dir)
+	status := func(path, token string) int {
+		req, _ := http.NewRequest("GET", out.APIURL+path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	poll(t, out.APIURL+"/open", "in")
+	if got := status("/secret", ""); got != 401 && got != 403 {
+		t.Errorf("no token: %d", got)
+	}
+	if got := status("/secret", "nope"); got != 403 {
+		t.Errorf("bad token: %d", got)
+	}
+	if got := status("/secret", "letmein"); got != 200 {
+		t.Errorf("good token: %d", got)
 	}
 }

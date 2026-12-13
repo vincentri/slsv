@@ -69,6 +69,7 @@ func (d *deployer) secrets() error {
 		if err != nil {
 			return err
 		}
+		d.grants.secrets = append(d.grants.secrets, s.Arn)
 		if _, err := secretsmanager.NewSecretVersion(d.ctx, name, &secretsmanager.SecretVersionArgs{
 			SecretId: s.ID(), SecretString: pulumi.ToSecret(pulumi.String(d.in.Secrets[name])).(pulumi.StringOutput),
 		}, d.opts...); err != nil {

@@ -38,7 +38,7 @@ func (d *deployer) sqlDatabases() error {
 			InstanceClass:     pulumi.String(cmp.Or(db.AWS.InstanceClass, "db.t3.micro")),
 			AllocatedStorage:  pulumi.Int(valueOr(db.AWS.Storage, 20)),
 			SkipFinalSnapshot: pulumi.Bool(true),
-		}, d.opts...)
+		}, d.dataOpts()...)
 		if err != nil {
 			return err
 		}
@@ -60,7 +60,7 @@ func (d *deployer) caches() error {
 			Engine:             pulumi.String(c.Type),
 			NodeType:           pulumi.String(cmp.Or(c.AWS.NodeType, "cache.t3.micro")),
 			NumCacheClusters:   pulumi.Int(valueOr(c.AWS.Nodes, 1)),
-		}, d.opts...)
+		}, d.dataOpts()...)
 		if err != nil {
 			return err
 		}

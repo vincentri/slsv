@@ -2,16 +2,19 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
@@ -21,34 +24,24 @@ import (
 
 // Outputs are what a deployed stage exposes.
 type Outputs struct {
-	APIURL string
+	APIURL string `json:"apiUrl,omitempty"`
 }
 
 // Up bundles every function in dir and deploys app to stage, streaming progress to w.
+// It's the local-stage path; cloud stages go through Deploy.
 func Up(ctx context.Context, app config.App, dir, stage string, w io.Writer) (Outputs, error) {
-	for _, s := range notDeployedYet(app) {
-		fmt.Fprintf(w, "warning: %s isn't deployed yet\n", s)
-	}
-	artifacts, err := bundleAll(app, dir)
+	s, err := prepare(ctx, app, dir, stage, false, w)
 	if err != nil {
 		return Outputs{}, err
 	}
-	secrets, err := secretValues(app, dir, stage)
-	if err != nil {
-		return Outputs{}, err
-	}
-	s, err := stack(ctx, app, dir, stage, Inputs{Artifacts: artifacts, Secrets: secrets, ContainerIP: containerIP})
-	if err != nil {
-		return Outputs{}, err
-	}
+	return up(ctx, s, app, dir, w)
+}
+
+func up(ctx context.Context, s auto.Stack, app config.App, dir string, w io.Writer) (Outputs, error) {
 	ch, done := make(chan events.EngineEvent), make(chan map[string]bool, 1)
 	go createdSQL(ch, done)
 	res, upErr := s.Up(ctx, optup.ProgressStreams(w), optup.EventStreams(ch))
-	var created map[string]bool
-	select {
-	case created = <-done:
-	case <-time.After(5 * time.Second): // Pulumi never opened the event stream (e.g. stack locked)
-	}
+	created, _ := receive(done)
 	// Seed even when a later resource failed: next run sees the database as unchanged and
 	// would never seed it.
 	if err := seed(app, dir, created); err != nil {
@@ -64,6 +57,119 @@ func Up(ctx context.Context, app config.App, dir, stage string, w io.Writer) (Ou
 	return out, nil
 }
 
+// Plan previews deploying app to stage and returns what would change.
+func Plan(ctx context.Context, app config.App, dir, stage string, w io.Writer) ([]Change, error) {
+	s, err := prepare(ctx, app, dir, stage, false, w)
+	if err != nil {
+		return nil, err
+	}
+	return preview(ctx, s, w)
+}
+
+func preview(ctx context.Context, s auto.Stack, w io.Writer) ([]Change, error) {
+	ch, done := make(chan events.EngineEvent), make(chan []Change, 1)
+	go collectChanges(ch, done)
+	_, err := s.Preview(ctx, optpreview.ProgressStreams(w), optpreview.EventStreams(ch))
+	changes, ok := receive(done)
+	if err == nil && !ok {
+		err = errors.New("preview reported no changes list")
+	}
+	return changes, err
+}
+
+// Deploy deploys app to a cloud stage. Data stores are protected in Pulumi, so the engine
+// itself refuses to delete or replace them unless allowDelete; the preview before it only
+// turns that refusal into a readable list.
+func Deploy(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) (Outputs, error) {
+	s, err := prepare(ctx, app, dir, stage, allowDelete, w)
+	if err != nil {
+		return Outputs{}, err
+	}
+	if allowDelete {
+		if err := allowDataLoss(ctx, s); err != nil {
+			return Outputs{}, err
+		}
+	} else {
+		changes, err := preview(ctx, s, w)
+		if lossErr := CheckDataLoss(changes, false); lossErr != nil {
+			return Outputs{}, lossErr
+		}
+		if err != nil {
+			return Outputs{}, err
+		}
+	}
+	return up(ctx, s, app, dir, w)
+}
+
+func prepare(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) (auto.Stack, error) {
+	for _, s := range notDeployedYet(app) {
+		fmt.Fprintf(w, "warning: %s isn't deployed yet\n", s)
+	}
+	artifacts, err := bundleAll(app, dir)
+	if err != nil {
+		return auto.Stack{}, err
+	}
+	secrets, err := secretValues(app, dir, stage)
+	if err != nil {
+		return auto.Stack{}, err
+	}
+	return stack(ctx, app, dir, stage, Inputs{Artifacts: artifacts, Secrets: secrets, ContainerIP: containerIP, AllowDelete: allowDelete})
+}
+
+// allowDataLoss lifts protection from every resource in s's state and lets buckets be
+// emptied on delete, so data stores the program dropped can actually be deleted.
+func allowDataLoss(ctx context.Context, s auto.Stack) error {
+	dep, err := s.Export(ctx)
+	if err != nil {
+		return err
+	}
+	var state map[string]any
+	if err := json.Unmarshal(dep.Deployment, &state); err != nil {
+		return err
+	}
+	resources, _ := state["resources"].([]any)
+	for _, r := range resources {
+		res, _ := r.(map[string]any)
+		if res == nil {
+			continue
+		}
+		delete(res, "protect")
+		if res["type"] == "aws:s3/bucket:Bucket" {
+			for _, k := range []string{"inputs", "outputs"} {
+				if props, ok := res[k].(map[string]any); ok {
+					props["forceDestroy"] = true
+				}
+			}
+		}
+	}
+	if dep.Deployment, err = json.Marshal(state); err != nil {
+		return err
+	}
+	return s.Import(ctx, dep)
+}
+
+// receive waits for an event collector's result. Pulumi closes the event stream only once it
+// opened it, so give up after a short wait when it never did (e.g. the stack was locked).
+func receive[T any](done <-chan T) (T, bool) {
+	select {
+	case v := <-done:
+		return v, true
+	case <-time.After(5 * time.Second):
+		var zero T
+		return zero, false
+	}
+}
+
+func collectChanges(ch <-chan events.EngineEvent, done chan<- []Change) {
+	var out []Change
+	for e := range ch {
+		if p := e.ResourcePreEvent; p != nil && p.Metadata.Op != "same" && !strings.HasPrefix(p.Metadata.Type, "pulumi:") {
+			out = append(out, Change{Op: string(p.Metadata.Op), Type: p.Metadata.Type, Name: p.Metadata.URN[strings.LastIndex(p.Metadata.URN, "::")+2:]})
+		}
+	}
+	done <- out
+}
+
 // notDeployedYet lists declared sections the engine doesn't build yet.
 func notDeployedYet(app config.App) []string {
 	var out []string
@@ -73,17 +179,38 @@ func notDeployedYet(app config.App) []string {
 	if len(app.Sites) > 0 {
 		out = append(out, "sites (SLSV-16)")
 	}
-	if app.API != nil {
-		out = append(out, "api settings: domain, basePath, cors, auth (SLSV-15)")
+	if app.API != nil && (app.API.Domain != "" || app.API.BasePath != "") {
+		out = append(out, "api.domain / api.basePath (SLSV-15)")
 	}
 	return out
 }
 
-// Destroy deletes every resource of app on stage.
-func Destroy(ctx context.Context, app config.App, dir, stage string, w io.Writer) error {
+// Destroy deletes every resource of app on stage. Like Deploy, it refuses to delete data
+// stores unless allowDelete.
+func Destroy(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) error {
 	s, err := stack(ctx, app, dir, stage, Inputs{})
 	if err != nil {
 		return err
+	}
+	if allowDelete {
+		if err := allowDataLoss(ctx, s); err != nil {
+			return err
+		}
+	} else {
+		// Protection makes the engine refuse anyway; the preview names what's protected.
+		ch, done := make(chan events.EngineEvent), make(chan []Change, 1)
+		go collectChanges(ch, done)
+		_, err := s.PreviewDestroy(ctx, optdestroy.EventStreams(ch))
+		changes, ok := receive(done)
+		if lossErr := CheckDataLoss(changes, false); lossErr != nil {
+			return lossErr
+		}
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("destroy preview reported no changes list")
+		}
 	}
 	_, err = s.Destroy(ctx, optdestroy.ProgressStreams(w))
 	return err
@@ -91,6 +218,10 @@ func Destroy(ctx context.Context, app config.App, dir, stage string, w io.Writer
 
 // bundleAll writes each function's zip under <dir>/.slsv/build and returns their paths.
 func bundleAll(app config.App, dir string) (map[string]string, error) {
+	dir, err := filepath.Abs(dir) // Pulumi runs the program from a temp dir
+	if err != nil {
+		return nil, err
+	}
 	out := filepath.Join(dir, ".slsv", "build")
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, err
@@ -111,17 +242,27 @@ func bundleAll(app config.App, dir string) (map[string]string, error) {
 }
 
 // stack opens the Pulumi stack for app/stage. The local stage keeps state in
-// <dir>/.slsv/state; other stages get their S3 backend in SLSV-15.
-// ponytail: fixed passphrase — local state holds no real secrets (Floci uses test creds).
+// <dir>/.slsv/state; cloud stages keep it in their AWS account (cloudState).
+// ponytail: fixed local passphrase, since local state holds only Floci test values.
 func stack(ctx context.Context, app config.App, dir, stage string, in Inputs) (auto.Stack, error) {
-	if stage != "local" {
-		return auto.Stack{}, fmt.Errorf("stage %q: only the local stage is supported yet", stage)
-	}
-	state := filepath.Join(dir, ".slsv", "state")
-	if err := os.MkdirAll(state, 0o755); err != nil {
+	env := map[string]string{}
+	dir, err := filepath.Abs(dir) // Pulumi runs the program from a temp dir
+	if err != nil {
 		return auto.Stack{}, err
 	}
-	env := map[string]string{"PULUMI_BACKEND_URL": "file://" + state, "PULUMI_CONFIG_PASSPHRASE": "slsv-local"}
+	if stage == "local" {
+		state := filepath.Join(dir, ".slsv", "state")
+		if err := os.MkdirAll(state, 0o755); err != nil {
+			return auto.Stack{}, err
+		}
+		env["PULUMI_BACKEND_URL"], env["PULUMI_CONFIG_PASSPHRASE"] = "file://"+state, "slsv-local"
+	} else {
+		c, err := cloudState(ctx, app)
+		if err != nil {
+			return auto.Stack{}, err
+		}
+		env, in.Region = c.env, c.region
+	}
 	proj := workspace.Project{Name: tokens.PackageName("slsv-" + app.Name), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}
 	return auto.UpsertStackInlineSource(ctx, stage, proj.Name.String(), Program(app, stage, in),
 		auto.Project(proj), auto.EnvVars(env))

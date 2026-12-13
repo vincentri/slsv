@@ -33,7 +33,7 @@ functions:
 		t.Fatal(problems)
 	}
 	ctx := context.Background()
-	t.Cleanup(func() { Destroy(ctx, app, dir, "local", io.Discard) })
+	t.Cleanup(func() { Destroy(ctx, app, dir, "local", true, io.Discard) })
 
 	out, err := Up(ctx, app, dir, "local", os.Stdout)
 	if err != nil {

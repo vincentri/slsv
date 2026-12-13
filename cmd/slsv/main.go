@@ -4,11 +4,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"syscall"
 
 	"github.com/vincentri/slsv/internal/config"
@@ -19,7 +22,14 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: slsv dev [--once] [dir] | slsv logs [function] [dir] | slsv lint [--stage s] [--json] [dir] | slsv schema")
+		fmt.Fprintln(os.Stderr, `usage:
+  slsv dev [--once] [dir]                       run the app on Floci, reload on edits
+  slsv logs [function] [dir]                    stream local function logs
+  slsv plan    --stage s [--json] [dir]         preview a cloud deploy
+  slsv deploy  --stage s [--json] [--allow-delete] [dir]
+  slsv destroy --stage s [--json] [--allow-delete] [dir]
+  slsv lint [--stage s] [--json] [dir]
+  slsv schema`)
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -31,6 +41,8 @@ func main() {
 		os.Exit(runDev(os.Args[2:]))
 	case "logs":
 		os.Exit(runLogs(os.Args[2:]))
+	case "plan", "deploy", "destroy":
+		os.Exit(runCloud(os.Args[1], os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		os.Exit(2)
@@ -72,6 +84,79 @@ func runDev(args []string) int {
 	}
 	if out.APIURL != "" {
 		fmt.Println("API ->", out.APIURL)
+	}
+	return 0
+}
+
+var stageName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// runCloud runs plan, deploy or destroy against a cloud stage. With --json, progress goes to
+// stderr and stdout carries one JSON result.
+func runCloud(cmd string, args []string) int {
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	stage := fs.String("stage", "", "stage to target (e.g. staging, prod)")
+	asJSON := fs.Bool("json", false, "print the result as JSON")
+	allowDelete := fs.Bool("allow-delete", false, "allow deleting or replacing data stores (tables, buckets, databases, caches, queues)")
+	fs.Parse(args)
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	result := map[string]any{"ok": false}
+	progress := io.Writer(os.Stdout)
+	if *asJSON {
+		progress = os.Stderr
+	}
+	fail := func(err error) int {
+		if *asJSON {
+			result["error"] = err.Error()
+			json.NewEncoder(os.Stdout).Encode(result)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		return 1
+	}
+	switch {
+	case *stage == "":
+		return fail(fmt.Errorf("%s needs --stage", cmd))
+	case *stage == "local":
+		return fail(errors.New("the local stage runs on Floci: use `slsv dev`"))
+	case !stageName.MatchString(*stage):
+		return fail(fmt.Errorf("stage %q: use lowercase letters, digits and dashes", *stage))
+	}
+	app, problems, ok := load(dir, *stage)
+	if *asJSON {
+		result["problems"] = append([]config.Problem{}, problems...)
+	} else {
+		printProblems(problems)
+	}
+	if !ok {
+		return fail(errors.New("fix the problems above first"))
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var err error
+	switch cmd {
+	case "plan":
+		var changes []engine.Change
+		changes, err = engine.Plan(ctx, app, dir, *stage, progress)
+		result["changes"] = changes
+	case "deploy":
+		var out engine.Outputs
+		out, err = engine.Deploy(ctx, app, dir, *stage, *allowDelete, progress)
+		result["outputs"] = out
+		if err == nil && out.APIURL != "" && !*asJSON {
+			fmt.Println("API ->", out.APIURL)
+		}
+	case "destroy":
+		err = engine.Destroy(ctx, app, dir, *stage, *allowDelete, progress)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	result["ok"] = true
+	if *asJSON {
+		json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return 0
 }

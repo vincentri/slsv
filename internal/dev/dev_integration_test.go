@@ -92,7 +92,7 @@ func TestDevLoopOnFloci(t *testing.T) {
 		cancel()
 		<-done
 		app, _ := load()
-		engine.Destroy(context.Background(), app, dir, "local", io.Discard)
+		engine.Destroy(context.Background(), app, dir, "local", true, io.Discard)
 	})
 
 	var api string

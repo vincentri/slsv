@@ -13,29 +13,30 @@ import (
 	"github.com/vincentri/slsv/internal/config"
 )
 
-// dataPolicy grants functions the data actions they need, scoped to this app and stage's
-// resources by name prefix. One shared role keeps IAM to a single policy.
-// ponytail: prefix scoping, not per-function least privilege. `shop-prod-*` also matches
-// app `shop-prod-legacy`'s resources in the same account. Floci ignores IAM, so harmless on
-// the local stage; SLSV-15 must scope to exact ARNs before real AWS stages ship.
+// dataPolicy grants functions the data actions they need on exactly this stage's resources.
+// One shared role keeps IAM to a single policy.
+// ponytail: stage-wide, not per-function least privilege; split per function if a security
+// review asks for it.
 func (d *deployer) dataPolicy(role *iam.Role) error {
-	p := d.name("")
-	doc, _ := json.Marshal(map[string]any{
-		"Version": "2012-10-17",
-		"Statement": []map[string]any{
-			{"Effect": "Allow", "Action": []string{"sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"},
-				"Resource": "arn:aws:sqs:*:*:" + p + "*"},
-			{"Effect": "Allow", "Action": []string{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem"},
-				"Resource": []string{"arn:aws:dynamodb:*:*:table/" + p + "*", "arn:aws:dynamodb:*:*:table/" + p + "*/index/*"}},
-			{"Effect": "Allow", "Action": []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"},
-				"Resource": []string{"arn:aws:s3:::" + p + "*", "arn:aws:s3:::" + p + "*/*"}},
-			{"Effect": "Allow", "Action": "secretsmanager:GetSecretValue", "Resource": "arn:aws:secretsmanager:*:*:secret:" + p + "*"},
-			{"Effect": "Allow", "Action": "events:PutEvents", "Resource": "arn:aws:events:*:*:event-bus/default"},
-		},
-	})
+	statements := pulumi.Array{pulumi.Map{"Effect": pulumi.String("Allow"), "Action": pulumi.String("events:PutEvents"),
+		"Resource": pulumi.String("arn:aws:events:*:*:event-bus/default")}}
+	for _, g := range []struct {
+		actions []string
+		arns    pulumi.StringArray
+	}{
+		{[]string{"sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"}, d.grants.queues},
+		{[]string{"dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:BatchGetItem", "dynamodb:BatchWriteItem"}, d.grants.tables},
+		{[]string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"}, d.grants.buckets},
+		{[]string{"secretsmanager:GetSecretValue"}, d.grants.secrets},
+	} {
+		if len(g.arns) > 0 {
+			statements = append(statements, pulumi.Map{"Effect": pulumi.String("Allow"),
+				"Action": pulumi.ToStringArray(g.actions), "Resource": g.arns})
+		}
+	}
 	_, err := iam.NewRolePolicy(d.ctx, "functions-data", &iam.RolePolicyArgs{
 		Role:   role.Name,
-		Policy: pulumi.String(string(doc)),
+		Policy: pulumi.JSONMarshal(pulumi.Map{"Version": pulumi.String("2012-10-17"), "Statement": statements}),
 	}, d.opts...)
 	return err
 }
@@ -52,11 +53,12 @@ func (d *deployer) queues() error {
 		if v := q.AWS.VisibilityTimeout; v != nil {
 			args.VisibilityTimeoutSeconds = pulumi.Int(*v)
 		}
-		queue, err := sqs.NewQueue(d.ctx, name, args, d.opts...)
+		queue, err := sqs.NewQueue(d.ctx, name, args, d.dataOpts()...)
 		if err != nil {
 			return err
 		}
 		d.queueARNs[name] = queue.Arn
+		d.grants.queues = append(d.grants.queues, queue.Arn)
 		d.env[config.EnvKey("QUEUE", name)] = d.reachable(queue.Url)
 		if !q.DLQ.Enabled {
 			continue
@@ -67,7 +69,7 @@ func (d *deployer) queues() error {
 		}
 		dlq, err := sqs.NewQueue(d.ctx, name+"-dlq", &sqs.QueueArgs{
 			Name: pulumi.String(d.name(strings.TrimSuffix(dlqName, ".fifo")) + suffix), FifoQueue: pulumi.Bool(q.FIFO),
-		}, d.opts...)
+		}, d.dataOpts()...)
 		if err != nil {
 			return err
 		}
@@ -129,11 +131,12 @@ func (d *deployer) tables() error {
 		if db.SortKey != nil {
 			args.RangeKey = pulumi.String(db.SortKey.Name)
 		}
-		t, err := dynamodb.NewTable(d.ctx, name, args, d.opts...)
+		t, err := dynamodb.NewTable(d.ctx, name, args, d.dataOpts()...)
 		if err != nil {
 			return err
 		}
 		d.env[config.EnvKey("DATABASE", name)] = t.Name
+		d.grants.tables = append(d.grants.tables, t.Arn, pulumi.Sprintf("%s/index/*", t.Arn))
 	}
 	return nil
 }
@@ -144,11 +147,14 @@ func (d *deployer) buckets() error {
 	d.bucketARNs = map[string]pulumi.StringOutput{}
 	for _, name := range sortedKeys(d.app.Buckets) {
 		b := d.app.Buckets[name]
-		bucket, err := s3.NewBucket(d.ctx, name, &s3.BucketArgs{Bucket: pulumi.String(d.name(name)), ForceDestroy: pulumi.Bool(d.stage == "local")}, d.opts...)
+		// Emptying a bucket on delete is only ever allowed when deletes are (see allowDataLoss).
+		bucket, err := s3.NewBucket(d.ctx, name, &s3.BucketArgs{Bucket: pulumi.String(d.name(name)),
+			ForceDestroy: pulumi.Bool(d.stage == "local" || d.in.AllowDelete)}, d.dataOpts()...)
 		if err != nil {
 			return err
 		}
 		d.bucketIDs[name], d.bucketARNs[name] = bucket.ID(), bucket.Arn
+		d.grants.buckets = append(d.grants.buckets, bucket.Arn, pulumi.Sprintf("%s/*", bucket.Arn))
 		d.env[config.EnvKey("BUCKET", name)] = bucket.Bucket
 		if b.Public {
 			block, err := s3.NewBucketPublicAccessBlock(d.ctx, name, &s3.BucketPublicAccessBlockArgs{

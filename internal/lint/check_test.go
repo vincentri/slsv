@@ -151,6 +151,7 @@ databases:
 caches:
   sessions: { type: valkey }
   hot: { type: redis, provider: upstash }
+aws: { region: eu-west-1 }
 `,
 	})
 	if p := errorsOnly(Check(app, dir, "local")); len(p) != 0 {
@@ -209,4 +210,12 @@ func TestTypeErrorsFromTheAppsOwnTscAreProblems(t *testing.T) {
 	if p := Check(app, dir, "local"); len(p) != 0 {
 		t.Fatalf("no tsconfig: typecheck must be skipped, got %+v", p)
 	}
+}
+
+func TestCloudStagesNeedAnAWSRegion(t *testing.T) {
+	app, dir := project(t, map[string]string{"slsv.yml": "app: shop\nprovider: aws\n"})
+	if p := errorsOnly(Check(app, dir, "local")); len(p) != 0 {
+		t.Fatalf("local runs on Floci, no region needed: %+v", p)
+	}
+	assertProblem(t, errorsOnly(Check(app, dir, "prod")), "aws.region", "region")
 }

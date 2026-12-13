@@ -217,6 +217,8 @@ tags:
 # aws:
 #   profile: my-company            # AWS profile (and so account) to deploy with; usually set per
 #                                  #   stage below to put prod in its own account
+#   region: eu-west-1              # REQUIRED for every non-local stage (no default): pins where
+#                                  #   resources and slsv's state live, whatever the shell says
 
 # ── Per-stage overrides (optional) ──────────────────────────────────────────
 # `stages.<name>` deep-merges over everything above for that stage. Override ONLY what differs.

@@ -31,6 +31,7 @@ type App struct {
 // AppAWS holds app-wide AWS settings, usually set per stage.
 type AppAWS struct {
 	Profile string `yaml:"profile"` // AWS profile (and so account) this stage deploys to
+	Region  string `yaml:"region"`  // AWS region; required on cloud stages so state and resources never drift
 }
 
 // Function is one handler deployed as a serverless function.
@@ -62,7 +63,7 @@ type FunctionAWS struct {
 type Route struct {
 	Method string `yaml:"method"`
 	Path   string `yaml:"path"`
-	Auth   bool   `yaml:"auth"`
+	Auth   *bool  `yaml:"auth"` // false opts this route out of api.auth
 }
 
 // QueueTrigger runs a function for messages on a declared queue.
@@ -131,7 +132,7 @@ type CORS struct {
 	Credentials   bool     `yaml:"credentials"`
 }
 
-// APIAuth names the function that authorizes requests to routes with `auth: true`.
+// APIAuth names the function that authorizes every route except those with `auth: false`.
 type APIAuth struct {
 	Function string `yaml:"function"`
 	TTL      *int   `yaml:"ttl"` // seconds a decision is cached
