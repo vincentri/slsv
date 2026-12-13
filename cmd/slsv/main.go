@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -19,11 +20,14 @@ import (
 	"github.com/vincentri/slsv/internal/dev"
 	"github.com/vincentri/slsv/internal/engine"
 	"github.com/vincentri/slsv/internal/lint"
+	"github.com/vincentri/slsv/internal/scaffold"
 )
 
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, `usage:
+  slsv init [--demo] [name]                     create an app (in ./name, or here)
+  slsv setup                                    pre-download the engine and plugins (CI images)
   slsv dev [--once] [dir]                       run the app on Floci, reload on edits
   slsv logs [--stage s] [function] [dir]        stream function logs (default stage: local)
   slsv plan    --stage s [--json] [dir]         preview a cloud deploy
@@ -42,6 +46,13 @@ func main() {
 		os.Exit(runDev(os.Args[2:]))
 	case "logs":
 		os.Exit(runLogs(os.Args[2:]))
+	case "init":
+		os.Exit(runInit(os.Args[2:]))
+	case "setup":
+		if err := engine.Setup(context.Background(), os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "plan", "deploy", "destroy":
 		os.Exit(runCloud(os.Args[1], os.Args[2:]))
 	default:
@@ -120,7 +131,7 @@ func runCloud(cmd string, args []string) int {
 	switch {
 	case *stage == "":
 		return fail(fmt.Errorf("%s needs --stage", cmd))
-	case *stage == "local":
+	case *stage == "local" && cmd != "destroy":
 		return fail(errors.New("the local stage runs on Floci: use `slsv dev`"))
 	case !stageName.MatchString(*stage):
 		return fail(fmt.Errorf("stage %q: use lowercase letters, digits and dashes", *stage))
@@ -165,6 +176,55 @@ func runCloud(cmd string, args []string) int {
 	if *asJSON {
 		json.NewEncoder(os.Stdout).Encode(result)
 	}
+	return 0
+}
+
+// runInit scaffolds an app and installs its dependencies with the user's package manager.
+func runInit(args []string) int {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	demo := fs.Bool("demo", false, "scaffold the full demo app (API, queue, jobs, database, cache, site)")
+	fs.Parse(args)
+	dir, name := ".", ""
+	if fs.NArg() > 0 {
+		name = fs.Arg(0)
+		dir = name
+	} else if wd, err := os.Getwd(); err == nil {
+		name = filepath.Base(wd)
+	}
+	if !stageName.MatchString(name) {
+		fmt.Fprintf(os.Stderr, "app name %q: use lowercase letters, digits and dashes, starting with a letter\n", name)
+		return 1
+	}
+	if err := scaffold.Init(dir, name, *demo); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	pm := scaffold.PackageManager(os.Getenv("npm_config_user_agent"), func(c string) bool { _, err := exec.LookPath(c); return err == nil })
+	folders := []string{dir}
+	if *demo {
+		folders = append(folders, filepath.Join(dir, "frontend"))
+	}
+	for _, f := range folders {
+		if pm == "yarn" {
+			// Yarn Berry defaults to Plug'n'Play (no node_modules, which bundling needs) and treats
+			// a nested folder as part of the parent project unless it has its own lockfile.
+			os.WriteFile(filepath.Join(f, ".yarnrc.yml"), []byte("nodeLinker: node-modules\n"), 0o644)
+			if _, err := os.Stat(filepath.Join(f, "yarn.lock")); err != nil {
+				os.WriteFile(filepath.Join(f, "yarn.lock"), nil, 0o644)
+			}
+		}
+		fmt.Printf("%s install (%s)\n", pm, f)
+		cmd := exec.Command(pm, "install")
+		cmd.Dir, cmd.Stdout, cmd.Stderr = f, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %s install failed in %s: %v (run it yourself)\n", pm, f, err)
+		}
+	}
+	fmt.Printf("\nCreated %s. Next:\n", name)
+	if dir != "." {
+		fmt.Printf("  cd %s\n", dir)
+	}
+	fmt.Println("  slsv dev        # runs everything on Floci (docker run -d -p 4566:4566 floci/floci)")
 	return 0
 }
 

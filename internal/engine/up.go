@@ -235,7 +235,7 @@ func Destroy(ctx context.Context, app config.App, dir, stage string, allowDelete
 			return errors.New("destroy preview reported no changes list")
 		}
 	}
-	_, err = s.Destroy(ctx, optdestroy.ProgressStreams(w))
+	_, err = s.Destroy(ctx, optdestroy.ProgressStreams(w), optdestroy.Remove()) // state goes too: nothing left to track
 	return err
 }
 
@@ -290,6 +290,10 @@ func stack(ctx context.Context, app config.App, dir, stage string, in Inputs) (a
 		}
 	}
 	proj := workspace.Project{Name: tokens.PackageName("slsv-" + app.Name), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}
+	cli, err := pulumiCLI(ctx)
+	if err != nil {
+		return auto.Stack{}, err
+	}
 	return auto.UpsertStackInlineSource(ctx, stage, proj.Name.String(), Program(app, stage, in),
-		auto.Project(proj), auto.EnvVars(env))
+		auto.Project(proj), auto.EnvVars(env), auto.Pulumi(cli))
 }
