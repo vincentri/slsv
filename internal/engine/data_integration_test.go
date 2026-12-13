@@ -376,3 +376,39 @@ export const handler = async () => {
 	out := deploy(t, dir)
 	poll(t, out.APIURL+"/sql", `{"pg":42,"my":42}`)
 }
+
+// emit() reaches `on:` subscribers of the same stage, never another stage's.
+func TestEventsStayInTheirStage(t *testing.T) {
+	dir := t.TempDir()
+	for n, b := range map[string]string{
+		"slsv.yml": `
+app: itev
+provider: aws
+buckets:
+  seen: {}
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /emit }] }
+  listener: { handler: src/listener.handler, runtime: node22, on: order.placed }
+`,
+		"src/api.ts": `import { emit } from "@slsv/sdk";
+export const handler = async () => {
+  await emit("order.placed", { id: "mine" });
+  await emit("order.placed", { id: "theirs" }, { source: "itev.prod" }); // another stage of this app
+  return { statusCode: 200, body: "ok" };
+};`,
+		"src/listener.ts": `import { storage } from "@slsv/sdk";
+export const handler = async (e: any) => { await storage("seen").put(e.detail.id, e.source); };`,
+	} {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(b), 0o644)
+	}
+	linkSDK(t, dir)
+	out := deploy(t, dir)
+	poll(t, out.APIURL+"/emit", "ok")
+	poll(t, FlociURL+"/itev-local-seen/mine", "itev.local")
+	time.Sleep(5 * time.Second) // give a leaked event time to land
+	if r, err := http.Get(FlociURL + "/itev-local-seen/theirs"); err == nil && r.StatusCode == 200 {
+		t.Error("the local stage received prod's event")
+	}
+}

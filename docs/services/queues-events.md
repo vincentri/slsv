@@ -57,7 +57,7 @@ Publish with `emit()`; subscribe with `on:`.
 
 ```ts
 import { emit } from "@slsv/sdk";
-await emit("order.placed", { orderId });   // source defaults to the app name
+await emit("order.placed", { orderId });   // source defaults to <app>.<stage>
 ```
 
 ```yaml
@@ -68,7 +68,7 @@ functions:
     on: order.placed
 ```
 
-`emit()` puts the event on the account's **default** EventBridge bus with `detail-type` = the name and `source` = `SLSV_APP`. `on: order.placed` creates a rule matching that `detail-type` from **any** source, so another slsv app in the same account and region can subscribe to it. The pattern doesn't include the stage either: two stages of one app in the same account and region receive each other's events. Put stages in separate accounts (`aws.profile`) or regions, or use `aws.eventPattern` to narrow it.
+`emit()` puts the event on the account's **default** EventBridge bus with `detail-type` = the name and `source` = `<app>.<stage>`. `on: order.placed` matches that `detail-type` from **any app on the same stage**, so another slsv app in the same account and region can subscribe to it, while staging and prod never see each other's events. (Apps on `@slsv/sdk` older than 0.2.8 send `source` = `<app>`; those events still reach their own app's `on:` functions, but on every stage.)
 
 For anything more specific, use a raw EventBridge pattern instead of `on:` (the two can't be combined):
 
@@ -79,7 +79,7 @@ functions:
     handler: ./src/on-order.handler
     aws:
       eventPattern:
-        source: ["shop"]
+        source: ["shop.prod"]       # <app>.<stage> of the publisher
         detail-type: ["order.placed"]
 ```
 

@@ -25,7 +25,11 @@ func (d *deployer) eventTriggers(fns map[string]*lambda.Function) error {
 		var pattern any
 		switch {
 		case fn.On != "":
-			pattern = map[string]any{"detail-type": []string{fn.On}}
+			// Any app may publish it, but only from this stage: emit() sets source to <app>.<stage>.
+			// ponytail: also matches the bare app name, what SDKs before 0.2.8 send (those leak
+			// across stages of this app); drop once no app runs an older SDK.
+			pattern = map[string]any{"detail-type": []string{fn.On},
+				"source": []any{map[string]string{"suffix": "." + d.stage}, d.app.Name}}
 		case fn.AWS.EventPattern != nil:
 			pattern = fn.AWS.EventPattern
 		}

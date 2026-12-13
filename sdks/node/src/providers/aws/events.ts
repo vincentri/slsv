@@ -6,7 +6,8 @@ const events = new EventBridgeClient({});
  * Publish a domain event onto the default EventBridge bus. Functions in this app subscribe with
  * `on: <detailType>`; consumers in a DIFFERENT slsv app (same account/bus) use
  * `aws: { eventPattern: { source: [...], "detail-type": [...] } }`.
- * `source` defaults to this app's name (SLSV_APP, injected at deploy).
+ * `source` defaults to `<app>.<stage>` (SLSV_APP, SLSV_STAGE, injected at deploy), which keeps
+ * stages of one app in the same account from receiving each other's events.
  */
 export async function emit(
   detailType: string,
@@ -17,7 +18,7 @@ export async function emit(
     new PutEventsCommand({
       Entries: [
         {
-          Source: opts.source ?? process.env.SLSV_APP ?? "app",
+          Source: opts.source ?? `${process.env.SLSV_APP ?? "app"}.${process.env.SLSV_STAGE ?? "local"}`,
           DetailType: detailType,
           Detail: JSON.stringify(detail),
         },

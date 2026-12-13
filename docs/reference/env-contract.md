@@ -20,7 +20,7 @@ names that map to the same variable (`a-b` and `a_b`) are a config error.
 | Variable | Value |
 |---|---|
 | `SLSV_CONTRACT` | Contract version, e.g. `1` |
-| `SLSV_APP` | The `app:` name. The default event source for `emit()`. |
+| `SLSV_APP` | The `app:` name. `emit()` uses `<SLSV_APP>.<SLSV_STAGE>` as the event source. |
 | `SLSV_STAGE` | The stage name, e.g. `local`, `prod`, `pr-42` |
 | `AWS_ENDPOINT_URL` | Set on the `local` stage only, pointing at Floci (e.g. `http://host.docker.internal:4566`). AWS SDKs read it natively. Unset elsewhere. |
 

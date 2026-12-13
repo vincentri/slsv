@@ -280,7 +280,7 @@ functions:
 	}
 	find(t, got, "aws:cloudwatch/eventTarget:EventTarget", "nightly-schedule")
 	find(t, got, "aws:lambda/permission:Permission", "nightly-schedule")
-	if v := find(t, got, "aws:cloudwatch/eventRule:EventRule", "onOrder-on").Inputs["eventPattern"].StringValue(); v != `{"detail-type":["order.placed"]}` {
+	if v := find(t, got, "aws:cloudwatch/eventRule:EventRule", "onOrder-on").Inputs["eventPattern"].StringValue(); v != `{"detail-type":["order.placed"],"source":[{"suffix":".local"},"shop"]}` {
 		t.Errorf("on pattern %s", v)
 	}
 	if v := find(t, got, "aws:cloudwatch/eventRule:EventRule", "raw-on").Inputs["eventPattern"].StringValue(); v != `{"source":["billing"]}` {
