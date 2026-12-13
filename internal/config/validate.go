@@ -103,6 +103,9 @@ func (app App) validate() []Problem {
 		if s := fn.Schedule; s != "" && !(isWrapped(s, "rate(") || isWrapped(s, "cron(")) {
 			ps.add(path+".schedule", fmt.Sprintf("must be rate(...) or cron(...), got %q", s), "e.g. `rate(5 minutes)` or `cron(0 3 * * ? *)`")
 		}
+		if fn.On != "" && fn.AWS.EventPattern != nil {
+			ps.add(path+".aws.eventPattern", "can't be combined with `on`", "use `on` for one detail-type, or move it into the pattern")
+		}
 		if a := fn.AWS.Architecture; a != "" {
 			ps.oneOf(path+".aws.architecture", "architecture", a, Architectures)
 		}

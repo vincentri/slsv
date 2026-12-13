@@ -428,3 +428,13 @@ queues:
 `))
 	assertProblem(t, problems, "queues.order_items", "QUEUE_ORDER_ITEMS")
 }
+
+func TestOnAndEventPatternAreExclusive(t *testing.T) {
+	_, problems := Parse([]byte(`
+app: shop
+provider: aws
+functions:
+  f: { handler: src/f.handler, runtime: node22, on: order.placed, aws: { eventPattern: { source: [stripe] } } }
+`))
+	assertProblem(t, problems, "functions.f.aws.eventPattern", "combined with `on`")
+}

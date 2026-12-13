@@ -1,0 +1,352 @@
+package engine
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/vincentri/slsv/internal/config"
+)
+
+// recorded is one resource the program registered.
+type recorded struct {
+	Type, Name string
+	Inputs     resource.PropertyMap
+}
+
+type mocks struct {
+	mu  sync.Mutex
+	got []recorded
+}
+
+func (m *mocks) NewResource(a pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+	m.mu.Lock()
+	m.got = append(m.got, recorded{a.TypeToken, a.Name, a.Inputs})
+	m.mu.Unlock()
+	out := a.Inputs.Copy()
+	out["arn"] = resource.NewStringProperty("arn:aws:mock:::" + a.Name)
+	if n, ok := a.Inputs["name"]; ok && n.IsString() {
+		out["url"] = resource.NewStringProperty("http://localhost:4566/000000000000/" + n.StringValue())
+	}
+	out["address"] = resource.NewStringProperty("10.0.0.5")
+	out["port"] = resource.NewNumberProperty(5432)
+	out["primaryEndpointAddress"] = resource.NewStringProperty("10.0.0.6")
+	out["apiEndpoint"] = resource.NewStringProperty("https://abc.execute-api.us-east-1.amazonaws.com")
+	return a.Name + "-id", out, nil
+}
+
+func (m *mocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	return resource.PropertyMap{"accountId": resource.NewStringProperty("000000000000")}, nil
+}
+
+// run executes Program against mocks and returns every registered resource.
+func run(t *testing.T, yml, stage string) []recorded {
+	t.Helper()
+	app, problems := config.ParseStage([]byte(yml), stage)
+	if len(problems) != 0 {
+		t.Fatalf("fixture: %+v", problems)
+	}
+	m := &mocks{}
+	in := Inputs{Artifacts: map[string]string{}, Secrets: map[string]string{},
+		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }}
+	for name := range app.Functions {
+		in.Artifacts[name] = "/tmp/" + name + ".zip"
+	}
+	for _, s := range app.Secrets {
+		in.Secrets[s] = "value-of-" + s
+	}
+	if err := pulumi.RunErr(Program(app, stage, in), pulumi.WithMocks(app.Name, stage, m)); err != nil {
+		t.Fatal(err)
+	}
+	return m.got
+}
+
+func find(t *testing.T, got []recorded, typ, name string) recorded {
+	t.Helper()
+	for _, r := range got {
+		if r.Type == typ && r.Name == name {
+			return r
+		}
+	}
+	var have []string
+	for _, r := range got {
+		have = append(have, r.Type+" "+r.Name)
+	}
+	t.Fatalf("no %s %q; registered:\n  %s", typ, name, strings.Join(have, "\n  "))
+	return recorded{}
+}
+
+const oneRoute = `
+app: shop
+provider: aws
+functions:
+  api:
+    handler: src/api.handler
+    runtime: node22
+    http: [{ method: GET, path: /health }]
+`
+
+func TestFunctionWithRouteOnLocal(t *testing.T) {
+	got := run(t, oneRoute, "local")
+
+	fn := find(t, got, "aws:lambda/function:Function", "api")
+	if v := fn.Inputs["name"].StringValue(); v != "shop-local-api" {
+		t.Errorf("function name %q", v)
+	}
+	if v := fn.Inputs["runtime"].StringValue(); v != "nodejs22.x" {
+		t.Errorf("runtime %q", v)
+	}
+	env := fn.Inputs["environment"].ObjectValue()["variables"].ObjectValue()
+	for k, want := range map[string]string{"SLSV_CONTRACT": "1", "SLSV_APP": "shop", "SLSV_STAGE": "local", "AWS_ENDPOINT_URL": "http://host.docker.internal:4566"} {
+		if env[resource.PropertyKey(k)].StringValue() != want {
+			t.Errorf("env %s = %v, want %s", k, env[resource.PropertyKey(k)], want)
+		}
+	}
+
+	route := find(t, got, "aws:apigatewayv2/route:Route", "api-GET-/health")
+	if v := route.Inputs["routeKey"].StringValue(); v != "GET /health" {
+		t.Errorf("routeKey %q", v)
+	}
+	find(t, got, "aws:lambda/permission:Permission", "api-http")
+	find(t, got, "aws:apigatewayv2/stage:Stage", "http")
+	find(t, got, "aws:cloudwatch/logGroup:LogGroup", "api")
+	find(t, got, "pulumi:providers:aws", "floci")
+}
+
+func env(t *testing.T, fn recorded) resource.PropertyMap {
+	t.Helper()
+	return fn.Inputs["environment"].ObjectValue()["variables"].ObjectValue()
+}
+
+func TestQueuesTriggersAndGrants(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+queues:
+  orders: { fifo: true, dlq: true, maxReceiveCount: 3, aws: { visibilityTimeout: 60 } }
+  emails: {}
+functions:
+  worker:
+    handler: src/w.handler
+    runtime: node22
+    queue: { name: orders, concurrency: 5 }
+`, "local")
+
+	q := find(t, got, "aws:sqs/queue:Queue", "orders")
+	if v := q.Inputs["name"].StringValue(); v != "shop-local-orders.fifo" {
+		t.Errorf("queue name %q", v)
+	}
+	if q.Inputs["visibilityTimeoutSeconds"].NumberValue() != 60 || !q.Inputs["fifoQueue"].BoolValue() {
+		t.Errorf("queue settings %v", q.Inputs)
+	}
+	dlq := find(t, got, "aws:sqs/queue:Queue", "orders-dlq")
+	if v := dlq.Inputs["name"].StringValue(); v != "shop-local-orders-dlq.fifo" {
+		t.Errorf("dlq name %q", v)
+	}
+	find(t, got, "aws:sqs/redrivePolicy:RedrivePolicy", "orders")
+
+	esm := find(t, got, "aws:lambda/eventSourceMapping:EventSourceMapping", "worker-queue")
+	if esm.Inputs["scalingConfig"].ObjectValue()["maximumConcurrency"].NumberValue() != 5 {
+		t.Errorf("esm %v", esm.Inputs)
+	}
+
+	e := env(t, find(t, got, "aws:lambda/function:Function", "worker"))
+	if v := e["QUEUE_ORDERS"].StringValue(); v != "http://host.docker.internal:4566/000000000000/shop-local-orders.fifo" {
+		t.Errorf("QUEUE_ORDERS = %q", v)
+	}
+	if _, ok := e["QUEUE_EMAILS"]; !ok {
+		t.Errorf("QUEUE_EMAILS missing: %v", e)
+	}
+
+	pol := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data")
+	doc := pol.Inputs["policy"].StringValue()
+	if !strings.Contains(doc, "sqs:SendMessage") || !strings.Contains(doc, "arn:aws:sqs:*:*:shop-local-*") {
+		t.Errorf("policy %s", doc)
+	}
+}
+
+func TestDynamoTables(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+databases:
+  orders:
+    type: dynamodb
+    partitionKey: { name: id, type: S }
+    sortKey: { name: createdAt, type: S }
+    indexes:
+      - { name: byUser, partitionKey: { name: userId, type: S }, sortKey: { name: createdAt, type: S } }
+functions:
+  api: { handler: src/api.handler, runtime: node22 }
+`, "local")
+	tbl := find(t, got, "aws:dynamodb/table:Table", "orders")
+	in := tbl.Inputs
+	if in["name"].StringValue() != "shop-local-orders" || in["hashKey"].StringValue() != "id" || in["rangeKey"].StringValue() != "createdAt" || in["billingMode"].StringValue() != "PAY_PER_REQUEST" {
+		t.Errorf("table %v", in)
+	}
+	if n := len(in["attributes"].ArrayValue()); n != 3 {
+		t.Errorf("want 3 distinct attributes (id, createdAt, userId), got %d", n)
+	}
+	gsi := in["globalSecondaryIndexes"].ArrayValue()[0].ObjectValue()
+	ks := gsi["keySchemas"].ArrayValue()
+	if gsi["name"].StringValue() != "byUser" || gsi["projectionType"].StringValue() != "ALL" || len(ks) != 2 ||
+		ks[0].ObjectValue()["attributeName"].StringValue() != "userId" || ks[1].ObjectValue()["keyType"].StringValue() != "RANGE" {
+		t.Errorf("gsi %v", gsi)
+	}
+	if v := env(t, find(t, got, "aws:lambda/function:Function", "api"))["DATABASE_ORDERS"].StringValue(); v != "shop-local-orders" {
+		t.Errorf("DATABASE_ORDERS = %q", v)
+	}
+	if doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue(); !strings.Contains(doc, "dynamodb:Query") || !strings.Contains(doc, "table/shop-local-*") {
+		t.Errorf("policy %s", doc)
+	}
+}
+
+func TestBucketsAndUploadTriggers(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+buckets:
+  uploads: {}
+  avatars: { public: true, cors: ["https://shop.example"] }
+functions:
+  thumbs:
+    handler: src/t.handler
+    runtime: node22
+    upload: { bucket: uploads, prefix: raw/, suffix: .jpg, events: [created, removed] }
+`, "local")
+	if v := find(t, got, "aws:s3/bucket:Bucket", "uploads").Inputs["bucket"].StringValue(); v != "shop-local-uploads" {
+		t.Errorf("bucket name %q", v)
+	}
+	if v := env(t, find(t, got, "aws:lambda/function:Function", "thumbs"))["BUCKET_AVATARS"].StringValue(); v != "shop-local-avatars" {
+		t.Errorf("BUCKET_AVATARS = %q", v)
+	}
+	find(t, got, "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock", "avatars")
+	if doc := find(t, got, "aws:s3/bucketPolicy:BucketPolicy", "avatars").Inputs["policy"].StringValue(); !strings.Contains(doc, "s3:GetObject") {
+		t.Errorf("public policy %s", doc)
+	}
+	find(t, got, "aws:s3/bucketCorsConfiguration:BucketCorsConfiguration", "avatars")
+
+	n := find(t, got, "aws:s3/bucketNotification:BucketNotification", "uploads")
+	lf := n.Inputs["lambdaFunctions"].ArrayValue()[0].ObjectValue()
+	ev := lf["events"].ArrayValue()
+	if lf["filterPrefix"].StringValue() != "raw/" || lf["filterSuffix"].StringValue() != ".jpg" || len(ev) != 2 || ev[0].StringValue() != "s3:ObjectCreated:*" || ev[1].StringValue() != "s3:ObjectRemoved:*" {
+		t.Errorf("notification %v", lf)
+	}
+	find(t, got, "aws:lambda/permission:Permission", "thumbs-upload")
+	if doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue(); !strings.Contains(doc, "arn:aws:s3:::shop-local-*") {
+		t.Errorf("policy %s", doc)
+	}
+}
+
+func TestSchedulesEventsAndSecrets(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+secrets: [STRIPE_KEY]
+functions:
+  nightly: { handler: src/n.handler, runtime: node22, schedule: "rate(1 day)" }
+  onOrder: { handler: src/o.handler, runtime: node22, on: order.placed }
+  raw: { handler: src/r.handler, runtime: node22, aws: { eventPattern: { source: [billing] } } }
+`, "local")
+	if v := find(t, got, "aws:cloudwatch/eventRule:EventRule", "nightly-schedule").Inputs["scheduleExpression"].StringValue(); v != "rate(1 day)" {
+		t.Errorf("schedule %q", v)
+	}
+	find(t, got, "aws:cloudwatch/eventTarget:EventTarget", "nightly-schedule")
+	find(t, got, "aws:lambda/permission:Permission", "nightly-schedule")
+	if v := find(t, got, "aws:cloudwatch/eventRule:EventRule", "onOrder-on").Inputs["eventPattern"].StringValue(); v != `{"detail-type":["order.placed"]}` {
+		t.Errorf("on pattern %s", v)
+	}
+	if v := find(t, got, "aws:cloudwatch/eventRule:EventRule", "raw-on").Inputs["eventPattern"].StringValue(); v != `{"source":["billing"]}` {
+		t.Errorf("raw pattern %s", v)
+	}
+
+	sec := find(t, got, "aws:secretsmanager/secret:Secret", "STRIPE_KEY")
+	if v := sec.Inputs["name"].StringValue(); v != "shop-local-STRIPE_KEY" {
+		t.Errorf("secret name %q", v)
+	}
+	ver := find(t, got, "aws:secretsmanager/secretVersion:SecretVersion", "STRIPE_KEY")
+	if !ver.Inputs["secretString"].ContainsSecrets() {
+		t.Errorf("secret value must be marked secret in state: %v", ver.Inputs["secretString"])
+	}
+	e := env(t, find(t, got, "aws:lambda/function:Function", "nightly"))
+	if _, ok := e["SECRET_STRIPE_KEY"]; !ok {
+		t.Errorf("SECRET_STRIPE_KEY missing")
+	}
+	for k, v := range e {
+		if strings.Contains(fmt.Sprint(v), "value-of-") {
+			t.Errorf("secret value leaked into env %s", k)
+		}
+	}
+	doc := find(t, got, "aws:iam/rolePolicy:RolePolicy", "functions-data").Inputs["policy"].StringValue()
+	if !strings.Contains(doc, "secretsmanager:GetSecretValue") || !strings.Contains(doc, "events:PutEvents") {
+		t.Errorf("policy %s", doc)
+	}
+}
+
+func TestSQLAndCachesOnLocalRunOnFlociWhateverTheProvider(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+databases:
+  main: { type: postgres, provider: neon, name: shopdb }
+  legacy: { type: mysql }
+caches:
+  sessions: { type: valkey, provider: upstash }
+functions:
+  api: { handler: src/api.handler, runtime: node22 }
+`, "local")
+	pg := find(t, got, "aws:rds/instance:Instance", "main")
+	if pg.Inputs["engine"].StringValue() != "postgres" || pg.Inputs["identifier"].StringValue() != "shop-local-main" || pg.Inputs["dbName"].StringValue() != "shopdb" {
+		t.Errorf("postgres %v", pg.Inputs)
+	}
+	if find(t, got, "aws:rds/instance:Instance", "legacy").Inputs["engine"].StringValue() != "mysql" {
+		t.Errorf("mysql engine")
+	}
+	rg := find(t, got, "aws:elasticache/replicationGroup:ReplicationGroup", "sessions")
+	if rg.Inputs["engine"].StringValue() != "valkey" || rg.Inputs["replicationGroupId"].StringValue() != "shop-local-sessions" {
+		t.Errorf("cache %v", rg.Inputs)
+	}
+	e := env(t, find(t, got, "aws:lambda/function:Function", "api"))
+	for k, want := range map[string]string{
+		"DATABASE_MAIN":   "postgres://slsv:slsv-local@10.0.0.5:5432/shopdb",
+		"DATABASE_LEGACY": "mysql://slsv:slsv-local@10.0.0.5:5432/legacy",
+		"REDIS_SESSIONS":  "redis://172.17.0.9:6379",
+	} {
+		if v := e[resource.PropertyKey(k)].StringValue(); v != want {
+			t.Errorf("%s = %q, want %q", k, v, want)
+		}
+	}
+}
+
+func TestFunctionSettingsReachTheLambda(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+tags: { team: core }
+functions:
+  api:
+    handler: src/api.handler
+    runtime: node22
+    env: { FEATURE_X: "on" }
+    aws: { ephemeralStorage: 1024, tracing: true, reservedConcurrency: 5 }
+`, "local")
+	f := find(t, got, "aws:lambda/function:Function", "api")
+	if v := env(t, f)["FEATURE_X"].StringValue(); v != "on" {
+		t.Errorf("FEATURE_X = %q", v)
+	}
+	if a := f.Inputs["architectures"].ArrayValue(); len(a) != 1 || a[0].StringValue() != "arm64" {
+		t.Errorf("architectures %v", a)
+	}
+	if f.Inputs["ephemeralStorage"].ObjectValue()["size"].NumberValue() != 1024 ||
+		f.Inputs["tracingConfig"].ObjectValue()["mode"].StringValue() != "Active" ||
+		f.Inputs["reservedConcurrentExecutions"].NumberValue() != 5 {
+		t.Errorf("aws settings dropped: %v", f.Inputs)
+	}
+	tags := find(t, got, "pulumi:providers:aws", "floci").Inputs["defaultTags"]
+	if !strings.Contains(fmt.Sprint(tags), "core") {
+		t.Errorf("default tags %v", tags)
+	}
+}
