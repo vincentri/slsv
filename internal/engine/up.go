@@ -219,7 +219,7 @@ func Destroy(ctx context.Context, app config.App, dir, stage string, allowDelete
 		if err := allowDataLoss(ctx, s); err != nil {
 			return err
 		}
-	} else {
+	} else if stage != "local" { // local data is disposable: Floci state, never protected
 		// Protection makes the engine refuse anyway; the preview names what's protected.
 		ch, done := make(chan events.EngineEvent), make(chan []Change, 1)
 		go collectChanges(ch, done)

@@ -235,6 +235,11 @@ func (app App) validate() []Problem {
 	}
 	envCollisions(&ps, "QUEUE", "queues", app.Queues)
 	envCollisions(&ps, "BUCKET", "buckets", app.Buckets)
+	for name := range app.Buckets {
+		if strings.HasPrefix(name, "site-") {
+			ps.add("buckets."+name, "bucket names starting with site- are reserved for sites:", "rename the bucket")
+		}
+	}
 	envCollisions(&ps, "DATABASE", "databases", app.Databases)
 	envCollisions(&ps, "REDIS", "caches", app.Caches)
 	envCollisions(&ps, "WORKER", "workers", app.Workers)

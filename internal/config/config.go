@@ -23,7 +23,7 @@ type App struct {
 	Sites            map[string]Site     `yaml:"sites"`
 	API              *API                `yaml:"api"`
 	AWS              AppAWS              `yaml:"aws"`
-	Secrets          []string            `yaml:"secrets"` // names read from .env.<stage>, exposed to handlers
+	Secrets          []string            `yaml:"secrets"` // names read from .env.local (local), .env.<stage>, .env; exposed to handlers
 	Tags             map[string]string   `yaml:"tags"`
 	LogRetentionDays *int                `yaml:"logRetentionDays"` // 0 = keep forever
 }
@@ -215,10 +215,8 @@ type Index struct {
 
 // DatabaseAWS holds settings only RDS understands.
 type DatabaseAWS struct {
-	InstanceClass     string `yaml:"instanceClass"`
-	Storage           *int   `yaml:"storage"` // GB
-	MultiAZ           bool   `yaml:"multiAz"`
-	SkipFinalSnapshot *bool  `yaml:"skipFinalSnapshot"`
+	InstanceClass string `yaml:"instanceClass"`
+	Storage       *int   `yaml:"storage"` // GB
 }
 
 // Cache is a Redis-protocol key-value cache.
@@ -230,9 +228,8 @@ type Cache struct {
 
 // CacheAWS holds settings only ElastiCache understands.
 type CacheAWS struct {
-	NodeType   string `yaml:"nodeType"`
-	Nodes      *int   `yaml:"nodes"`
-	Serverless bool   `yaml:"serverless"`
+	NodeType string `yaml:"nodeType"`
+	Nodes    *int   `yaml:"nodes"`
 }
 
 // Problem is one validation finding, addressed by its path in slsv.yml (or file:line in code).

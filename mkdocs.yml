@@ -1,5 +1,5 @@
 site_name: slsv
-site_description: Simple local-AWS serverless framework
+site_description: One slsv.yml, run locally on Floci, deployed to AWS
 site_url: https://vincentri.github.io/slsv
 repo_url: https://github.com/vincentri/slsv
 repo_name: vincentri/slsv
@@ -70,18 +70,21 @@ nav:
   - Getting started: getting-started.md
   - Architecture:
       - Overview: architecture/overview.md
-      - Stages & targets: architecture/stages.md
-      - Reconcile & prune: architecture/reconcile.md
-      - Secrets: architecture/secrets.md
+      - Stages: architecture/stages.md
+      - State & safety: architecture/state.md
+      - Secrets & credentials: architecture/secrets.md
       - IAM: architecture/iam.md
   - Services:
       - Lambda: services/lambda.md
       - API Gateway: services/api-gateway.md
       - Queues & Events: services/queues-events.md
       - Stores (DynamoDB & S3): services/stores.md
-      - Caches & Databases: services/caches-databases.md
+      - SQL & caches: services/caches-databases.md
+      - Workers: services/workers.md
+      - Sites: services/sites.md
   - Reference:
       - slsv.yml schema: reference/slsv-yml.md
+      - Env contract: reference/env-contract.md
       - "@slsv/sdk API": reference/sdk/index.md
       - slsv CLI: reference/cli/index.md
 

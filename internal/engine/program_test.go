@@ -742,3 +742,16 @@ functions:
 		t.Errorf("spec %s", raw)
 	}
 }
+
+func TestTracingGrantsXRay(t *testing.T) {
+	got := run(t, `
+app: shop
+provider: aws
+functions:
+  api: { handler: src/api.handler, runtime: node22, aws: { tracing: true } }
+  other: { handler: src/api.handler, runtime: node22 }
+`, "local")
+	if a := find(t, got, "aws:iam/rolePolicyAttachment:RolePolicyAttachment", "functions-xray"); !strings.Contains(a.Inputs["policyArn"].StringValue(), "AWSXRayDaemonWriteAccess") {
+		t.Errorf("xray %v", a.Inputs)
+	}
+}

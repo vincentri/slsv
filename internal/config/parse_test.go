@@ -284,7 +284,7 @@ app: shop
 provider: aws
 caches:
   sessions: { type: memcached }
-  hot: { type: valkey, aws: { nodes: 9, nodeType: cache.t4g.micro, serverless: true } }
+  hot: { type: valkey, aws: { nodes: 9, nodeType: cache.t4g.micro } }
 `))
 	assertProblem(t, problems, "caches.sessions.type", `unknown cache type "memcached"`)
 	assertProblem(t, problems, "caches.hot.aws.nodes", "between 1 and 5")
@@ -468,4 +468,9 @@ workers:
 `))
 	assertProblem(t, problems, "workers.Clipper", "lowercase")
 	assertProblem(t, problems, "workers.ok.aws.vpc.subnets", "at least one subnet")
+}
+
+func TestSiteBucketPrefixIsReserved(t *testing.T) {
+	_, problems := Parse([]byte("app: shop\nprovider: aws\nbuckets:\n  site-web: {}\n"))
+	assertProblem(t, problems, "buckets.site-web", "reserved for sites")
 }

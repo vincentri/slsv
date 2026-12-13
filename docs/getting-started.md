@@ -1,84 +1,79 @@
 # Getting started
 
-## Prerequisites
+## Install
 
-- **Node** 22+
-- **pnpm** 11+ (`corepack enable`)
-- **Docker** (for [Floci](https://github.com/flociorg/floci) — the local AWS emulator)
-- For real-AWS deploys: AWS credentials with permission to manage the services in your yml
+```sh
+brew install vincentri/tap/slsv     # macOS / Linux
+npm i -g @slsv/cli                  # or any Node package manager
+```
 
-## Scaffold
+Or download a binary from [GitHub releases](https://github.com/vincentri/slsv/releases). slsv downloads its pinned deploy engine (Pulumi and its plugins) on first use; `slsv setup` does that ahead of time, for CI images and offline machines.
 
-```bash
-pnpm dlx @slsv/cli init my-app
+You also need **Docker** (Floci and worker images) and **Node** (handlers and the SDK).
+
+## Start Floci
+
+```sh
+docker run -d --name floci -p 4566:4566 -v /var/run/docker.sock:/var/run/docker.sock floci/floci
+```
+
+Floci runs Lambda, RDS and ElastiCache as sibling containers, hence the Docker socket.
+
+## Create an app
+
+```sh
+slsv init my-app          # one HTTP function
+slsv init --demo my-app   # the full reference app: API, queue, jobs, database, cache, site
 cd my-app
 ```
 
-The CLI prompts for a template:
+`init` writes `slsv.yml`, a handler, `package.json` with `@slsv/sdk`, and an `AGENTS.md`, then runs your package manager's install. Without a name it scaffolds into the current folder.
 
-| Template | What's in it |
-|----------|--------------|
-| `minimal` | 1 HTTP function + in-memory store |
-| `demo` | HTTP + queue + cron + webhook + stores |
-| `api-db` | API-only, external Postgres via connection string in `secrets:` |
+## Run it locally
 
-Skip the prompt in CI:
-
-```bash
-pnpm dlx @slsv/cli init my-app --yes
-```
-
-## Install + dev
-
-```bash
-pnpm install
+```sh
 slsv dev
 ```
 
-`slsv dev` boots Floci, deploys your stack to it on `:4566`, then watches `src/` for changes. Press `Ctrl+C` to stop.
+`slsv dev` lints the app, deploys the `local` stage to Floci, prints the API URL, then:
 
-The CLI prints the API and frontend URLs when they're ready:
+- **Code edits** are rebundled and pushed straight to the changed functions (no full deploy).
+- **`slsv.yml` or `.env*` edits**, and edits inside a worker's image folder, trigger a full redeploy.
+- **Function logs** stream to your terminal.
+- **Sites** run their own dev servers alongside, with the local API URL in their env.
 
-```
-API → http://localhost:4566/local/my-app-dev
-Frontend → http://localhost:5173
-```
+If an edit fails lint, nothing deploys and the previous version keeps running. `slsv dev --once` deploys once and exits, without watching. Stream logs separately with `slsv logs [function]`.
 
-## Deploy to real AWS
+## Lint
 
-```bash
-slsv deploy --target aws
-```
-
-The first deploy creates every resource in your yml. Subsequent deploys are idempotent — only changed resources are touched. To see the diff before deploying:
-
-```bash
-slsv plan --target aws
+```sh
+slsv lint          # or --json for machine-readable problems
 ```
 
-A destructive change (e.g. dropping a table from the yml with `autoRemove: true`) prompts for confirmation unless you pass `--yes`.
+Lint runs before every `dev` and `deploy`. It checks `slsv.yml` against the schema, that every handler file exists and exports its handler, that every `@slsv/sdk` call (`db('x')`, `queue('x')`, …) names a declared resource, and runs your `tsc --noEmit` when the app has a `tsconfig.json`.
 
-## Tear down
+## Deploy to AWS
 
-```bash
-slsv destroy --target aws        # billable AWS
-slsv destroy --target local       # Floci only
+Give the stage a region, then deploy:
+
+```yaml
+stages:
+  prod:
+    aws: { region: us-east-1 }
 ```
 
-Discovery-based — enumerates `<app>-<stage>-*` resources and deletes them. Safe to re-run.
-
-## Project layout
-
-```
-my-app/
-├── slsv.yml          # the whole app
-├── package.json
-├── pnpm-workspace.yaml
-├── backend/          # Lambda handlers
-│   └── src/
-│       └── api.ts
-└── frontend/         # Vite (only with `fullstack` stack)
-    └── src/
+```sh
+slsv plan    --stage prod   # preview every change
+slsv deploy  --stage prod   # prints the API URL and site URLs
+slsv logs    --stage prod   # stream the stage's function logs
+slsv destroy --stage prod
 ```
 
-See [Architecture](architecture/overview.md) for how slsv maps yml → AWS, or [Services](services/lambda.md) for per-service details.
+slsv uses your standard AWS credentials, or the profile in `aws.profile`. Its state lives in your own account (see [State & safety](architecture/state.md)). Every resource is named `<app>-<stage>-<name>`, so several stages share one account. `local` is reserved for `slsv dev`: `plan` and `deploy` reject it (`slsv destroy --stage local` tears the local stage down).
+
+`plan`, `deploy` and `destroy` accept `--json`: progress goes to stderr and stdout carries one JSON result, for CI and agents.
+
+## Next
+
+- [Architecture](architecture/overview.md) for how `slsv.yml` becomes resources.
+- [`templates/slsv.example.yml`](https://github.com/vincentri/slsv/blob/main/templates/slsv.example.yml) shows every field with its default.

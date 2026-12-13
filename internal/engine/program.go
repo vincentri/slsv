@@ -187,6 +187,16 @@ func (d *deployer) functions() error {
 	if err := d.dataPolicy("functions-data", role, true); err != nil {
 		return err
 	}
+	for _, fn := range d.app.Functions {
+		if fn.AWS.Tracing { // Active tracing needs X-Ray write access, or Lambda rejects the function
+			if _, err := iam.NewRolePolicyAttachment(d.ctx, "functions-xray", &iam.RolePolicyAttachmentArgs{
+				Role: role.Name, PolicyArn: pulumi.String("arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess"),
+			}, d.opts...); err != nil {
+				return err
+			}
+			break
+		}
+	}
 
 	fns := map[string]*lambda.Function{}
 	var api *apigatewayv2.Api

@@ -1,85 +1,70 @@
-# Stores (DynamoDB & S3)
+# DynamoDB & S3
 
-Two store types today: DynamoDB tables and S3 buckets. Both provisioned through their native AWS APIs against Floci or real AWS.
+The two data stores that run on AWS on every stage. Both are [protected](../architecture/state.md) on cloud stages.
 
-## DynamoDB
+## DynamoDB tables
 
 ```yaml
 databases:
-  links:
+  orders:
     type: dynamodb
-    partitionKey: id
-    sortKey: createdAt             # optional
-    gsi:                           # optional
+    partitionKey: { name: id, type: S }          # S | N | B
+    sortKey: { name: createdAt, type: S }        # optional
+    indexes:                                     # optional global secondary indexes
       - name: byUser
-        partitionKey: userId
-        sortKey: createdAt
-
-functions:
-  api:
-    handler: ./src/api.handler
-    databases: [links]             # lint-only — accessor cross-check
+        partitionKey: { name: userId, type: S }
+        sortKey: { name: createdAt, type: S }
 ```
 
-Handler:
+Each becomes a table `<app>-<stage>-<name>`, on-demand billing, every index projecting all attributes. Functions get the table name as `DATABASE_<NAME>`:
 
 ```ts
 import { db } from "@slsv/sdk";
-const links = db("links");
-await links.put({ id: "l_1", url: "https://example.com", createdAt: 1700000000 });
-const got = await links.get({ id: "l_1" });
+
+await db("orders").put({ id: "o1", createdAt: new Date().toISOString(), total: 42 });
+const rows = await db("orders").query({ id: "o1" });
 ```
 
-The SDK resolves `DATABASE_LINKS` → `DynamoDBDocumentClient` (see [reference/sdk/index.md](../reference/sdk/index.md)).
+The client also has `get`, `delete`, `scan`, `batchGet`, `batchPut` and `transactWrite`; see the [SDK reference](../reference/sdk/index.md).
 
-### Reconcile for Dynamo
-
-- **In yml, not in AWS** → `create` (get-or-create).
-- **In AWS, not in yml** → `orphan` by default. Set `autoRemove: true` to `delete` (drops the data).
-- **In both, keys differ** → `replace` reported. DynamoDB partition/sort keys are immutable; deploy never silently drops data to change one.
-
-`DeleteTable` only runs under `autoRemove: true` AND the orphan scan picks it up.
+Changing a table's keys replaces it, which drops its data, so the deploy refuses it without `--allow-delete`.
 
 ## S3 buckets
 
 ```yaml
 buckets:
   uploads: {}
-  # or:
-  #   publicRead: true    # browser reads objects via bucket URL
-  #   cors: [origin, ...] # browser PUT/GET cross-origin
+  avatars:
+    public: true                                 # anyone can GET objects by URL
+    cors: ["https://app.example.com"]            # origins allowed to PUT via presigned URLs
 ```
+
+Each becomes a bucket `<app>-<stage>-<name>`. Bucket names are global across AWS, so pick an app name unlikely to collide. Functions get the bucket name as `BUCKET_<NAME>`:
 
 ```ts
 import { storage } from "@slsv/sdk";
-const uploads = storage("uploads");
-await uploads.put("avatars/u1.png", buffer, { contentType: "image/png" });
-const url = await uploads.presign("avatars/u1.png", { expiresIn: 3600 });
+
+await storage("uploads").put("a.txt", "hello", "text/plain");
+const url = await storage("uploads").putSignedUrl("b.jpg");   // browser uploads directly
 ```
 
-### `publicRead: true`
+- `public: true` turns off the public-access block and adds a policy allowing `s3:GetObject` to everyone.
+- `cors` allows `GET PUT POST HEAD` from the listed origins, any header, exposing `ETag`.
 
-Browser reads objects via the bucket URL directly. slsv adds an `s3:GetObject` policy and disables the public-access blocks.
+### Upload triggers
 
-### `cors: [...]`
+```yaml
+functions:
+  thumbnail:
+    runtime: node24
+    handler: ./src/thumb.handler
+    upload:
+      bucket: uploads
+      events: [created]              # created | removed (default [created])
+      prefix: raw/                   # optional key filters
+      suffix: .jpg
+```
 
-Browser PUT/GET cross-origin (for presigned URLs from a different origin). Pair with `publicRead` when allowing GET.
+The function is invoked with the S3 event. A function that writes into the bucket it listens on should use a `prefix` or `suffix` that its own writes don't match, or it triggers itself in a loop.
 
-### Frontend hosting bucket
-
-The S3 static-site bucket (`<app>-<stage>-frontend` + CloudFront distribution) is a **slsv-managed build artifact** — created by `deployFrontend`, not declared under `buckets:`. It holds only the last build output and is **re-created every deploy**. When `frontend:` is dropped from the yml, this bucket is auto-torn down (via `emptyAndDeleteBucket` + `destroyDistribution`) like a stateless orphan, NOT report-only.
-
-### Reconcile for S3
-
-- **In yml, not in AWS** → `create` (get-or-create).
-- **In AWS, not in yml** → `orphan` by default. Set `autoRemove: true` to `emptyAndDeleteBucket`.
-- The frontend bucket is excluded from the orphan scan while `frontend:` is configured.
-
-## Reconcile field coverage
-
-| | Field diff | Mutable? |
-|--|--|--|
-| DynamoDB | partition/sort key, GSI | not mutable |
-| S3 | presence-only | — |
-
-Mutable drift (`PutBucketPolicy`, `PutBucketCors`, etc.) is a follow-up — deploy-side coverage today is Lambda + API CORS only.
+On the `local` stage, tables and buckets live in Floci and are emptied and deleted freely.

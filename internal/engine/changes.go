@@ -23,7 +23,8 @@ var dataStores = []string{
 func CheckDataLoss(changes []Change, allow bool) error {
 	var lost []string
 	for _, c := range changes {
-		if slices.Contains(dataStores, c.Type) && (c.Op == "delete" || strings.Contains(c.Op, "replace")) {
+		site := c.Type == "aws:s3/bucket:Bucket" && strings.HasPrefix(c.Name, "site-") // rebuilt from source on every deploy
+		if slices.Contains(dataStores, c.Type) && !site && (c.Op == "delete" || strings.Contains(c.Op, "replace")) {
 			lost = append(lost, fmt.Sprintf("%s %s (%s)", c.Op, c.Name, c.Type))
 		}
 	}

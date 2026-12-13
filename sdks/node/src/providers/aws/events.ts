@@ -3,9 +3,9 @@ import { EventBridgeClient, PutEventsCommand } from "@aws-sdk/client-eventbridge
 const events = new EventBridgeClient({});
 
 /**
- * Publish a domain event onto the default EventBridge bus. Consumers subscribe in their own
- * slsv.yml with `event: { pattern: { source: [...], "detail-type": [...] } }` — including
- * consumers in a DIFFERENT slsv app (same account/bus), which is the cross-app fan-out story.
+ * Publish a domain event onto the default EventBridge bus. Functions in this app subscribe with
+ * `on: <detailType>`; consumers in a DIFFERENT slsv app (same account/bus) use
+ * `aws: { eventPattern: { source: [...], "detail-type": [...] } }`.
  * `source` defaults to this app's name (SLSV_APP, injected at deploy).
  */
 export async function emit(

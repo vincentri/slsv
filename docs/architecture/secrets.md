@@ -1,76 +1,61 @@
-# Secrets
+# Secrets & credentials
 
-**Runtime fetch — never baked into env.** `ensureSecrets` (`providers/aws/secrets.ts`) upserts each `secrets:` value into Secrets Manager as `<app>-<stage>-<NAME>` (`.env.<stage>` is the source of truth) and injects **only the SM id** as `SECRET_<NAME>` — the plaintext value never touches the Lambda env.
+Two different things: **app secrets** your handlers read at runtime, and **provider tokens** slsv itself needs to deploy (today: Cloudflare, for custom domains).
 
-Handlers read it at runtime:
+## App secrets
 
-```ts
-import { secret } from "@slsv/sdk";
-
-export const handler = async () => {
-  const apiKey = await secret("STRIPE_KEY");
-  // ...
-};
-```
-
-`@slsv/sdk`'s `secret(name)` resolves `SECRET_<NAME>` → `GetSecretValue` (Floci locally, real SM in prod via `AWS_ENDPOINT_URL`) → cached per container (`providers/aws/secret.ts`).
-
-## Why runtime, not env
-
-Baking secrets into the Lambda env would:
-
-1. Show them in plaintext in the AWS console and `GetFunctionConfiguration` output.
-2. Require a function redeploy every time you rotate.
-3. Make env-var diffs a churn vector.
-
-Runtime fetch + per-container cache gives you rotation on next cold start, no redeploy.
-
-## Declaring secrets
+Declare names only in `slsv.yml`:
 
 ```yaml
-# slsv.yml
 secrets:
-  - STRIPE_KEY
-  - DATABASE_URL
   - JWT_SECRET
+  - STRIPE_KEY
 ```
 
-Each name becomes:
+Values come from `.env` files in the app folder, highest precedence first:
 
-- `SECRET_STRIPE_KEY=<app>-<stage>-STRIPE_KEY` in the function env (SM id)
-- `<app>-<stage>-STRIPE_KEY` as the Secrets Manager entry (the value, upserted from `.env.<stage>`)
+| Stage | Files read |
+|---|---|
+| `local` | `.env.local`, then `.env` |
+| a cloud stage, e.g. `prod` | `.env.prod`, then `.env` |
 
-## `secret()` caching
+`.env.local` is never read for a cloud stage. Only declared names are read; other keys are ignored. Every declared secret must have a value, or the deploy stops and says which files to set it in. The shell environment is not consulted.
 
-Per-container cache (`providers/aws/secret.ts`) — no TTL. A rotated secret is picked up on the next cold start.
-
-```ts
-// first call in this container
-const a = await secret("STRIPE_KEY"); // → GetSecretValue
-
-// second call in same container
-const b = await secret("STRIPE_KEY"); // → cached, no API call
-```
-
-## Floci notes
-
-Floci implements Secrets Manager at `:4566/secretsmanager`. `GetSecretValue` works the same. `AWS_ENDPOINT_URL=http://host.docker.internal:4566` (injected for `--target local` only) routes the SDK to Floci.
-
-## BYO / hosted databases
-
-For a DB slsv doesn't host (Supabase, Neon, self-managed RDS), there's **no `databases` type** — put the connection string in `secrets:` (it's a password) and connect with your own driver:
+On deploy, each secret becomes a Secrets Manager secret named `<app>-<stage>-<NAME>`. Functions get only its id as `SECRET_<NAME>`, never the value. The SDK fetches and caches the value per container:
 
 ```ts
 import { secret } from "@slsv/sdk";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
 
-export const handler = async () => {
-  const url = await secret("DATABASE_URL");
-  const client = postgres(url);
-  const db = drizzle(client);
-  // ...
-};
+const key = await secret("STRIPE_KEY");
 ```
 
-`secrets:` is the only mechanism for anything sensitive that slsv doesn't provision.
+Locally the same call reaches Floci's Secrets Manager through `AWS_ENDPOINT_URL`. In `slsv dev`, editing a `.env` file triggers a redeploy, so new values take effect.
+
+Values pass through the Pulumi state encrypted with the stage's passphrase (see [State & safety](state.md)).
+
+### Hosted databases
+
+A database slsv doesn't run (Supabase, a self-managed RDS, MySQL on a cloud stage) is a connection string in `secrets:`. Connect with your own driver:
+
+```ts
+import { secret } from "@slsv/sdk";
+import postgres from "postgres";
+
+const sql = postgres(await secret("DATABASE_URL"));
+```
+
+## Provider tokens
+
+A cloud stage needs a token for each non-AWS provider it uses. slsv looks for it in this order:
+
+1. The provider's environment variable (e.g. `CLOUDFLARE_API_TOKEN`).
+2. The stage's token: SSM SecureString `/slsv/<app>/<stage>/<provider>-token` in the stage's AWS account.
+3. The app-wide token: `/slsv/<app>/<provider>-token`, shared by every stage without its own (e.g. PR previews).
+
+If none is found and you're at a terminal, slsv asks for one, validates it with the provider, and asks whether to save it for this stage or for the whole app. Outside a terminal (CI) it fails and names the variable and SSM keys to set. Who on the team can read a token is decided by IAM on those SSM parameters.
+
+| Provider | Variable | Used for |
+|---|---|---|
+| Cloudflare | `CLOUDFLARE_API_TOKEN` | DNS records for `api.domain` and site domains. Needs Zone:Read and DNS:Edit on the zone. |
+
+AWS itself uses your standard AWS credentials, or `aws.profile`.

@@ -1,7 +1,7 @@
 import { ECSClient, RunTaskCommand } from "@aws-sdk/client-ecs";
 import { stringifyBody } from "../../utils/chunk.js";
 
-// Shape slsv injects as WORKER_<NAME> (see cli providers/aws/workers.ts).
+// Shape slsv injects as WORKER_<NAME> (see internal/engine/workers.go in the CLI).
 type WorkerSpec = {
   cluster: string;
   taskDefinition: string;

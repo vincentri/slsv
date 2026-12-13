@@ -1,63 +1,57 @@
 # Architecture overview
 
-## Cloud portability boundary = env vars
+## The pipeline
 
-slsv injects `DATABASE_<NAME>`, `QUEUE_<NAME>`, `BUCKET_<NAME>`, `REDIS_<NAME>` into every function at deploy time. Handler code resolves resources by logical name — never by ARN or URL.
+Every command starts the same way:
 
-```ts
-// ✅ portable
-import { db } from "@slsv/sdk";
-const links = await db("links").get({ id });
+1. **Parse** `slsv.yml`, with the `stages.<stage>` overlay applied ([Stages](stages.md)).
+2. **Lint**: schema validation, handler files and exports, `@slsv/sdk` calls against declared resources, your `tsc --noEmit`, and per-stage rules (a cloud stage needs `aws.region`; AWS-hosted SQL and caches are refused off the local stage).
+3. **Build**: each function is bundled by esbuild into one minified CommonJS `handler.js` with every dependency inlined (`@slsv/sdk` and `@aws-sdk/*` included), zipped under `.slsv/build/`. Worker images are built with `docker build`.
+4. **Run**: the app compiles into an in-memory Pulumi program, run through the Pulumi Automation API (`up`, `preview` or `destroy`). After a deploy, static sites are built and uploaded.
 
-// ❌ slsv can't migrate this to Floci
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-const client = new DynamoDBClient({ endpoint: "https://dynamodb.us-east-1.amazonaws.com" });
-```
+The local stage and cloud stages run the same program. The only differences are the AWS provider (Floci endpoints vs your account) and a few local-only workarounds.
 
-The full SDK surface: [reference/sdk/index.md](../reference/sdk/index.md).
+## Pulumi, invisible
 
-## Provider model
+There is no `Pulumi.yaml`, no Pulumi account and no Pulumi command to learn. slsv installs the Pulumi CLI version matching its own SDK under `~/.pulumi/versions/` on first use, plus the provider plugins it needs (`slsv setup` does this ahead of time). State is kept per stage; see [State & safety](state.md).
 
-```mermaid
-flowchart LR
-  yml[slsv.yml] --> cli[CLI]
-  cli -->|--target local| floci[(Floci<br/>:4566)]
-  cli -->|--target aws| aws[(Real AWS)]
-```
+## Naming
 
-Every resource — Lambda, Dynamo, SQS, S3, EventBridge, Secrets, IAM, Logs — is driven through its native AWS API. No sibling containers, no sidecars, no CloudFormation wrapper. The same code path runs against Floci and real AWS.
+Every resource is named `<app>-<stage>-<name>`: Lambda `my-app-prod-api`, queue `my-app-prod-jobs`, table `my-app-prod-orders`. Stages coexist in one account without colliding. `tags:` from `slsv.yml` are applied to every AWS resource as provider default tags.
 
-## Floci
+## The env contract
 
-[Floci](https://github.com/flociorg/floci) is a local AWS emulator on `:4566` (same port as LocalStack). slsv is the orchestration + DX layer; Floci owns the emulation.
+Handlers never see an ARN or a URL in code. slsv injects one env var per resource (`DATABASE_<NAME>`, `QUEUE_<NAME>`, `BUCKET_<NAME>`, `REDIS_<NAME>`, `SECRET_<NAME>`, `WORKER_<NAME>`) plus `SLSV_CONTRACT`, `SLSV_APP` and `SLSV_STAGE` into every function and worker. `@slsv/sdk` resolves `db('orders')` from `DATABASE_ORDERS`. The full spec is the [env contract](../reference/env-contract.md).
 
-- **Health:** `GET /`
-- **Global reset:** `POST /_floci/reset`
+## The local stage and Floci
 
-A Lambda runs **inside** the Floci container, where `localhost` is the container itself. So the `AWS_ENDPOINT_URL` slsv injects for `--target local` is `http://host.docker.internal:4566` (from `LAMBDA_LOCAL_ENDPOINT`), not `localhost:4566`. Same reason, resource URLs (e.g. an SQS `QueueUrl`) that Floci returns with `localhost` are rewritten to `host.docker.internal` before deploy — the SQS SDK dials the URL host directly and ignores `AWS_ENDPOINT_URL`.
+The `local` stage (`slsv dev`) always runs on [Floci](https://github.com/flociorg/floci) at `localhost:4566`, whatever a resource's `provider:`. Every resource is created through its native AWS API: Lambda, API Gateway, SQS, EventBridge, DynamoDB, S3, Secrets Manager, IAM, CloudWatch Logs, ECS/ECR for workers, RDS for Postgres/MySQL and ElastiCache for Redis/Valkey. No sidecar containers.
 
-For `--target aws`, `AWS_ENDPOINT_URL` is **omitted** so the SDK uses real endpoints.
+A Lambda runs inside a container where `localhost` is the container itself. So on the local stage functions get `AWS_ENDPOINT_URL=http://host.docker.internal:4566`, and resource URLs Floci returns with `localhost:4566` (an SQS queue URL, for example) are rewritten to `host.docker.internal:4566`. Caches are reached by their container's IP on Docker's bridge network.
 
-## What slsv is NOT
+## Providers
 
-- Not a Lambda-only tool — full multi-service.
-- Not a CloudFormation/SAM/SST wrapper — direct AWS SDK v3, idempotent get-or-create.
-- Not an AWS emulator — Floci owns that. slsv is the orchestration + DX layer.
+`provider:` at the top level is required (no default) and picks where resources run. A resource can set its own `provider:`. The schema knows `aws`, `vercel`, `upstash` and `neon`; lint says which provider can host which kind of resource. Today:
 
-## Monorepo
+| Resource | Cloud stages |
+|---|---|
+| functions, queues, buckets, DynamoDB, secrets, workers | AWS |
+| sites with `provider: aws` | AWS (S3, optionally CloudFront) |
+| sites with `provider: vercel` | not deployed yet (skipped with a notice) |
+| postgres / mysql / caches | not deployable yet: AWS-hosted ones are refused by lint, Neon/Upstash are not wired yet |
+
+On the local stage all of them run on Floci. See [SQL & caches](../services/caches-databases.md) and [Sites](../services/sites.md).
+
+## Source layout
 
 ```
-cmd/slsv/ + internal/   # slsv CLI (Go): config, lint, bundler, Pulumi engine, dev loop
-sdks/node/              # @slsv/sdk — handler SDK (db/queue/storage/cache/secret/sql/worker/emit)
-templates/              # slsv.example.yml + demo app
+cmd/slsv/          the CLI entry point (commands and flags)
+internal/config    slsv.yml schema, validation, stage overlays
+internal/lint      handler, SDK-call and typecheck checks
+internal/build     esbuild bundling
+internal/engine    the Pulumi program, state backends, plan, data-loss gate
+internal/dev       the `slsv dev` loop, log tailing, site dev servers
+internal/creds     provider tokens (Cloudflare)
+sdks/node          @slsv/sdk
+templates/         slsv.example.yml and the demo app
 ```
-
-| | |
-|--|--|
-| Build CLI | `go build ./cmd/slsv` |
-| Test | `go test ./...` (integration: `-tags integration`, needs Floci) |
-| SDK | `pnpm --filter @slsv/sdk build` |
-
-## Phase 1 services
-
-Lambda · API Gateway · SQS · EventBridge · DynamoDB · S3 · Secrets Manager · IAM exec role · CloudWatch Logs · Valkey (ElastiCache API, `type: redis|valkey`) · Postgres + MySQL (RDS API).

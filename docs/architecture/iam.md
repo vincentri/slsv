@@ -1,60 +1,35 @@
-# IAM exec role
+# IAM
 
-`ensureExecRole` (`providers/aws/iam.ts:85`) creates **one role per app+stage**: `<app>-<stage>-exec`. Every Lambda in that stage assumes it.
+slsv creates the roles; you never write a policy.
 
-Attached:
+## Functions role
 
-1. **`AWSLambdaBasicExecutionRole`** (managed) — CloudWatch Logs writes.
-2. **Inline `slsv-data` policy** — dynamodb / sqs / s3 / secretsmanager / events actions scoped to `<app>-<stage>-*` resource ARNs.
+One role per app and stage, `<app>-<stage>-functions`, assumed by every function of that stage. It gets:
 
-A function can only touch its own app+stage's resources. Two apps in the same account can't see each other's data.
+- `AWSLambdaBasicExecutionRole` (CloudWatch Logs).
+- An inline policy, `functions-data`, scoped to **exactly this stage's resources** by ARN:
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "dynamodb:GetItem",
-        "dynamodb:PutItem",
-        "dynamodb:Query",
-        "dynamodb:Scan",
-        "dynamodb:UpdateItem",
-        "dynamodb:DeleteItem"
-      ],
-      "Resource": "arn:aws:dynamodb:us-east-1:<acct>:table/myapp-dev-*"
-    }
-    // ... sqs, s3, secretsmanager, events
-  ]
-}
-```
+| Resource | Actions |
+|---|---|
+| queues | `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes`, `GetQueueUrl` |
+| DynamoDB tables | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, `BatchGetItem`, `BatchWriteItem` |
+| buckets (and their objects) | `s3:GetObject`, `PutObject`, `DeleteObject`, `ListBucket` |
+| secrets | `secretsmanager:GetSecretValue` |
+| default event bus | `events:PutEvents` (for `emit()`) |
+| workers | `ecs:RunTask` on the workers' task definitions, `iam:PassRole` on the workers role |
 
-`deleteExecRole` (`providers/aws/iam.ts:127`) tears it down on `slsv destroy`.
+A statement is only added when the stage has resources of that kind. Every function gets the same grants; there is no per-function resource list.
 
-## Why a per-app+stage role, not per-function
+Postgres/MySQL and caches are reached over the network with the connection URL in `DATABASE_<NAME>` / `REDIS_<NAME>`, not through IAM.
 
-slsv injects every binding (`DATABASE_*`, `QUEUE_*`, `BUCKET_*`, `SECRET_*`) into every function. There's no per-function resource list — one role + inline policy scoped by `<app>-<stage>-*` covers it. True per-fn least-priv needs a `uses:` declaration in slsv.yml; not implemented yet.
+## Workers role
 
-## Floci notes
+When the app has `workers:`, a second role, `<app>-<stage>-workers`, is assumed by the Fargate tasks. It has `AmazonECSTaskExecutionRolePolicy` (pull the image, write logs) and the same data policy as functions (`workers-data`), minus the right to start other workers.
 
-Floci **ignores IAM**. Functions with no role work locally. The role is created and attached for the AWS path so real AWS doesn't deny data access.
+## Other permissions
 
-## Tracing
+Triggers are granted with resource policies on the function, not on the role: API Gateway, EventBridge rules and S3 upload notifications each get a `lambda:InvokeFunction` permission for their own source.
 
-`tracing: true` on a function adds X-Ray perms to the exec role (no separate role — the existing policy gets `xray:PutTraceSegments` etc.).
+## Locally
 
-## Custom tags
-
-The role (and every other resource) is tagged via `slsvTags` (`providers/aws/tags.ts`) with:
-
-- `slsv:managed-by=slsv`
-- `slsv:app=<app>`
-- `slsv:stage=<stage>`
-- plus any user `tags: {}` from slsv.yml (slsv: keys win — user can't clobber them)
-
-Per-stage tag overrides work via the `stages:` overlay for free.
-
-## Reconcile
-
-The exec role is **not** in the reconcile orphan scan — it's created in `setup()` once per stage and torn down only by `slsv destroy`. Two apps sharing an account get separate roles, no interference.
+Floci accepts the same roles and policies, so the local stage runs the same IAM resources. Whether Floci enforces them is up to Floci; don't rely on local runs to catch a missing grant.

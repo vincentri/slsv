@@ -45,6 +45,7 @@ names that map to the same variable (`a-b` and `a_b`) are a config error.
 
 ## Sites
 
-On the `local` stage, a site's dev server gets `SLSV_API_URL`, the base URL of the local API.
-Sites served by AWS get the deployed API URL at build time as `VITE_SLSV_API_URL`. Vercel sites
+A site's dev server (`local` stage) and its build (cloud stages) get the stage's API base URL
+as `SLSV_API_URL`, `VITE_SLSV_API_URL` and `NEXT_PUBLIC_SLSV_API_URL`, so Vite and Next.js
+expose it to browser code. Vercel sites
 get the full contract above for their server code.

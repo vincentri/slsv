@@ -34,3 +34,9 @@ func TestDataLossNeedsAllowDelete(t *testing.T) {
 		t.Error("no data loss, no error")
 	}
 }
+
+func TestSiteBucketsAreNotData(t *testing.T) {
+	if err := CheckDataLoss([]Change{{Op: "delete", Type: "aws:s3/bucket:Bucket", Name: "site-web"}}, false); err != nil {
+		t.Errorf("site buckets are rebuilt from source: %v", err)
+	}
+}

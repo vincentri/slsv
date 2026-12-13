@@ -342,3 +342,37 @@ functions:
 	poll(t, out.APIURL+"/run", "jobId")
 	poll(t, FlociURL+"/itworker-local-out/job.json", "from-worker")
 }
+
+// A Lambda reaches the local Postgres and MySQL through DATABASE_<NAME>: the env contract
+// must name an address reachable from inside the Lambda container, not the host's.
+func TestLambdaQueriesLocalSQL(t *testing.T) {
+	dir := t.TempDir()
+	for n, b := range map[string]string{
+		"slsv.yml": `
+app: itsql
+provider: aws
+databases:
+  pg: { type: postgres }
+  my: { type: mysql }
+functions:
+  api:
+    handler: src/api.handler
+    runtime: node22
+    timeout: 30
+    http: [{ method: GET, path: /sql }]
+`,
+		"src/api.ts": `import { sql, sqlExpr } from "@slsv/sdk";
+export const handler = async () => {
+  const pg: any = await sql("pg").execute(sqlExpr` + "`select 40 + 2 as n`" + `);
+  const my: any = await sql("my").execute(sqlExpr` + "`select 40 + 2 as n`" + `);
+  return { statusCode: 200, body: JSON.stringify({ pg: pg.rows[0].n, my: my[0][0].n }) };
+};`,
+	} {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(b), 0o644)
+	}
+	linkSDK(t, dir)
+	out := deploy(t, dir)
+	poll(t, out.APIURL+"/sql", `{"pg":42,"my":42}`)
+}
