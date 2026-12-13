@@ -1,0 +1,3 @@
+# CLI and SDKs are versioned independently, joined by the env contract
+
+The CLI and `@slsv/sdk` used to be version-locked and released together. With a Go CLI and SDKs in several languages, lockstep releases across ecosystems would be painful. Handlers already find resources only through injected environment variables, so that contract is the real compatibility boundary. It is now a written spec (`docs/reference/env-contract.md`) with a version number the CLI injects as `SLSV_CONTRACT`. Each SDK declares which contract versions it understands and fails clearly on a newer one. CLI and SDKs release on their own schedules.

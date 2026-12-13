@@ -1,8 +1,9 @@
 app: demo
+provider: aws # required: where resources run unless a resource sets its own provider
 
 functions:
   api:
-    runtime: nodejs24
+    runtime: node24
     handler: ./backend/routes/route.handler
     http:
       - method: ANY
@@ -13,27 +14,25 @@ functions:
         path: /health
 
   webhook:
-    runtime: nodejs24
+    runtime: node24
     handler: ./backend/webhooks/ping.handler
     http:
       - method: POST
         path: /webhooks/ping
 
   trackClick:
-    runtime: nodejs24
+    runtime: node24
     handler: ./backend/jobs/track-click.handler
     queue:
       name: clicks
 
   dailyReport:
-    runtime: nodejs24
+    runtime: node24
     handler: ./backend/jobs/daily-report.handler
-    cron:
-      schedule: "rate(1 minute)"
+    schedule: "rate(1 minute)"
 
 queues:
   clicks:
-    type: sqs
     dlq: true
     maxReceiveCount: 3
 
@@ -43,15 +42,16 @@ databases:
     partitionKey:
       name: code
       type: S
-    gsi:
+    indexes:
       - name: byUrl
         partitionKey:
           name: url
           type: S
   analytics:
     type: postgres
+    provider: neon # local stage: Postgres on Floci; other stages: Neon
     name: analytics
-    init_sql: ./schema.sql
+    seed: ./schema.sql
 
 buckets:
   reports: {}
@@ -59,11 +59,13 @@ buckets:
 caches:
   links:
     type: valkey
-    # nodeType: cache.t4g.micro  # default; uncomment to override (--target aws only)
+    provider: upstash # local stage: Valkey on Floci; other stages: Upstash
 
 secrets:
   - WEBHOOK_SECRET
 
-frontend:
-  src: ./frontend/dist
-  build: cd frontend && pnpm install && pnpm run build
+sites:
+  web:
+    path: ./frontend
+    build: pnpm install && pnpm run build
+    output: dist

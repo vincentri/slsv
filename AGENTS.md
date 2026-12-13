@@ -64,6 +64,10 @@ Rules:
 
 One `slsv.yml` describes the whole app. `slsv dev` brings the entire stack up on Floci. Later, `slsv deploy --target aws` hits real AWS — no handler rewrites.
 
+## Direction: 0.3 rewrite in progress (read first)
+
+The TS CLI under `packages/cli` is being replaced by a Go CLI on a Pulumi engine (Linear SLSV-5). Decisions live in `docs/adr/` (0001–0007), vocabulary in `GLOSSARY.md`. Sections below that describe the TS CLI (`--target`, no state file, version-locked releases, direct SDK get-or-create) are **current code, not the target design**. When they conflict with an ADR, the ADR wins for new work. Don't extend the TS CLI beyond fixes.
+
 ## Publishing (release)
 
 Two packages ship to npm: `@slsv/sdk` (scope `@slsv` — npm org owned by `vincent.ri`) and
@@ -80,13 +84,14 @@ pnpm release            # pnpm build && pnpm -r publish --access public --no-git
 publisher masks real publish errors as a cryptic TypeError — see release.yml). pnpm
 rewrites the CLI's `@slsv/sdk: workspace:*` → the real version (never `npm publish`).
 
-## Hard rule: every resource runs in Floci
+## Hard rule: the local stage runs every resource in Floci
 
-slsv provisions ALL resources through their native AWS API against Floci
-(localhost:4566) — no sibling containers, no sidecars, no bypass. Lambda, Dynamo,
-SQS, S3, EventBridge, Secrets, IAM, Logs via their SDK APIs; Valkey via the
+On the `local` stage, slsv provisions ALL resources through their native AWS API against Floci
+(localhost:4566) — no sibling containers, no sidecars, no bypass, whatever the resource's
+provider. Lambda, Dynamo, SQS, S3, EventBridge, Secrets, IAM, Logs via their APIs; Valkey via the
 ElastiCache API; Postgres + MySQL via the RDS API. If a new resource type can't be
 driven through Floci's API, that's a blocker — do NOT wire it as a sidecar.
+Non-local stages may use other providers (Vercel, Upstash, Neon) per resource — see ADR 0003.
 
 ## What this is NOT
 
