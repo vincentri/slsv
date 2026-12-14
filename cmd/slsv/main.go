@@ -34,6 +34,8 @@ const usage = `usage:
   slsv plan    --stage s [--json] [dir]         preview a cloud deploy
   slsv deploy  --stage s [--json] [--allow-delete] [dir]
   slsv destroy --stage s [--json] [--allow-delete] [dir]
+  slsv rollback --stage s [--to build | --list] [--json] [dir]
+                                                redeploy an earlier build's function code
   slsv lint [--stage s] [--json] [dir]
   slsv schema                                   JSON Schema of slsv.yml
   slsv version`
@@ -63,7 +65,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-	case "plan", "deploy", "destroy":
+	case "plan", "deploy", "destroy", "rollback":
 		os.Exit(runCloud(os.Args[1], os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
@@ -119,6 +121,8 @@ func runCloud(cmd string, args []string) int {
 	stage := fs.String("stage", "", "stage to target (e.g. staging, prod)")
 	asJSON := fs.Bool("json", false, "print the result as JSON")
 	allowDelete := fs.Bool("allow-delete", false, "allow deleting or replacing data stores (tables, buckets, databases, caches, queues)")
+	to := fs.String("to", "", "rollback: the build to restore (default: the one before the latest)")
+	list := fs.Bool("list", false, "rollback: list the kept builds, newest first")
 	fs.Parse(args)
 	dir := "."
 	if fs.NArg() > 0 {
@@ -178,6 +182,21 @@ func runCloud(cmd string, args []string) int {
 		}
 	case "destroy":
 		err = engine.Destroy(ctx, app, dir, *stage, *allowDelete, progress)
+	case "rollback":
+		if *list {
+			var ids []string
+			ids, err = engine.Builds(ctx, app, *stage)
+			result["builds"] = append([]string{}, ids...)
+			if err == nil && !*asJSON {
+				for _, id := range ids {
+					fmt.Println(id)
+				}
+			}
+			break
+		}
+		var out engine.Outputs
+		out, err = engine.Rollback(ctx, app, dir, *stage, *to, progress)
+		result["outputs"] = out
 	}
 	if err != nil {
 		return fail(err)

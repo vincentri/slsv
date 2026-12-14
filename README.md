@@ -60,6 +60,7 @@ slsv dev                  # deploys to Floci, hot-reloads code, streams logs
 slsv plan   --stage prod  # preview
 slsv deploy --stage prod
 slsv logs   --stage prod
+slsv rollback --stage prod  # previous build's function code
 slsv destroy --stage prod
 ```
 
@@ -74,6 +75,7 @@ slsv dev [--once]             run the app on Floci, reload on edits
 slsv lint [--json]            check slsv.yml and handlers
 slsv schema                   JSON Schema of slsv.yml
 slsv plan|deploy|destroy --stage <s> [--json] [--allow-delete]
+slsv rollback --stage <s> [--to <build> | --list]
 slsv logs [--stage s] [function]
 slsv setup                    pre-download the engine and plugins
 slsv version

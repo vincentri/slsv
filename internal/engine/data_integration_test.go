@@ -412,3 +412,59 @@ export const handler = async (e: any) => { await storage("seen").put(e.detail.id
 		t.Error("the local stage received prod's event")
 	}
 }
+
+// Rollback redeploys the previous build's function code without rebuilding it.
+func TestRollbackRestoresThePreviousBuild(t *testing.T) {
+	if _, err := http.Get(FlociURL); err != nil {
+		t.Skip("Floci not running on :4566")
+	}
+	t.Setenv("AWS_ENDPOINT_URL", FlociURL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_PROFILE", "")
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "src"), 0o755)
+	src := filepath.Join(dir, "src/api.ts")
+	app, _ := config.ParseStage([]byte(`
+app: itroll
+provider: aws
+aws: { region: us-east-1 }
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /v }] }
+`), "staging")
+	ctx := context.Background()
+	Destroy(ctx, app, dir, "staging", true, io.Discard) // leftovers of an interrupted run
+	for _, v := range []string{"v1", "v2"} {
+		os.WriteFile(src, []byte(`export const handler = async () => ({ statusCode: 200, body: "`+v+`" });`), 0o644)
+		out, err := Deploy(ctx, app, dir, "staging", false, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		poll(t, onFloci(out.APIURL)+"/v", v)
+	}
+	builds, err := Builds(ctx, app, "staging")
+	if err != nil || len(builds) != 2 {
+		t.Fatalf("builds %v %v", builds, err)
+	}
+	os.Remove(src) // a rollback never rebuilds: the source is gone
+	out, err := Rollback(ctx, app, dir, "staging", "", os.Stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll(t, onFloci(out.APIURL)+"/v", "v1")
+	if _, err := Rollback(ctx, app, dir, "staging", "nope", io.Discard); err == nil {
+		t.Error("an unknown build must fail")
+	}
+	if err := Destroy(ctx, app, dir, "staging", true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if builds, err := Builds(ctx, app, "staging"); err != nil || len(builds) != 0 {
+		t.Errorf("destroy must remove the builds: %v %v", builds, err)
+	}
+}
+
+// onFloci turns a cloud stage's real API URL (https://<id>.execute-api...) into Floci's.
+func onFloci(apiURL string) string {
+	id := strings.SplitN(strings.TrimPrefix(apiURL, "https://"), ".", 2)[0]
+	return FlociURL + "/execute-api/" + id + "/$default"
+}

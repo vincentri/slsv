@@ -32,7 +32,7 @@ type Outputs struct {
 // Up bundles every function in dir and deploys app to stage, streaming progress to w.
 // It's the local-stage path; cloud stages go through Deploy.
 func Up(ctx context.Context, app config.App, dir, stage string, w io.Writer) (Outputs, error) {
-	s, err := prepare(ctx, app, dir, stage, false, w)
+	s, err := prepare(ctx, app, dir, stage, false, nil, w)
 	if err != nil {
 		return Outputs{}, err
 	}
@@ -65,7 +65,7 @@ func up(ctx context.Context, s auto.Stack, app config.App, dir string, w io.Writ
 
 // Plan previews deploying app to stage and returns what would change.
 func Plan(ctx context.Context, app config.App, dir, stage string, w io.Writer) ([]Change, error) {
-	s, err := prepare(ctx, app, dir, stage, false, w)
+	s, err := prepare(ctx, app, dir, stage, false, nil, w)
 	if err != nil {
 		return nil, err
 	}
@@ -87,37 +87,53 @@ func preview(ctx context.Context, s auto.Stack, w io.Writer) ([]Change, error) {
 // itself refuses to delete or replace them unless allowDelete; the preview before it only
 // turns that refusal into a readable list.
 func Deploy(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) (Outputs, error) {
-	s, err := prepare(ctx, app, dir, stage, allowDelete, w)
+	artifacts, err := bundleAll(app, dir)
 	if err != nil {
 		return Outputs{}, err
 	}
-	if allowDelete {
-		if err := allowDataLoss(ctx, s); err != nil {
-			return Outputs{}, err
-		}
-	} else {
-		changes, err := preview(ctx, s, w)
-		if lossErr := CheckDataLoss(changes, false); lossErr != nil {
-			return Outputs{}, lossErr
-		}
-		if err != nil {
-			return Outputs{}, err
-		}
-	}
-	out, raw, err := up(ctx, s, app, dir, w)
+	out, raw, err := deployCode(ctx, app, dir, stage, allowDelete, artifacts, w)
 	if err != nil {
 		return Outputs{}, err
+	}
+	if err := saveBuild(ctx, app, stage, artifacts); err != nil {
+		fmt.Fprintf(w, "warning: deployed, but keeping this build for `slsv rollback` failed: %v\n", err)
 	}
 	return out, publishSites(ctx, app, dir, stage, out, raw, w)
 }
 
-func prepare(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) (auto.Stack, error) {
+// deployCode updates a cloud stage with the given function code, refusing data loss unless allowed.
+func deployCode(ctx context.Context, app config.App, dir, stage string, allowDelete bool, artifacts map[string]string, w io.Writer) (Outputs, auto.OutputMap, error) {
+	s, err := prepare(ctx, app, dir, stage, allowDelete, artifacts, w)
+	if err != nil {
+		return Outputs{}, nil, err
+	}
+	if allowDelete {
+		if err := allowDataLoss(ctx, s); err != nil {
+			return Outputs{}, nil, err
+		}
+	} else {
+		changes, err := preview(ctx, s, w)
+		if lossErr := CheckDataLoss(changes, false); lossErr != nil {
+			return Outputs{}, nil, lossErr
+		}
+		if err != nil {
+			return Outputs{}, nil, err
+		}
+	}
+	return up(ctx, s, app, dir, w)
+}
+
+// prepare opens the stack with everything the program needs. artifacts are the functions'
+// zips; nil bundles them from source.
+func prepare(ctx context.Context, app config.App, dir, stage string, allowDelete bool, artifacts map[string]string, w io.Writer) (auto.Stack, error) {
 	for _, s := range notDeployedYet(app) {
 		fmt.Fprintf(w, "warning: %s isn't deployed yet\n", s)
 	}
-	artifacts, err := bundleAll(app, dir)
-	if err != nil {
-		return auto.Stack{}, err
+	if artifacts == nil {
+		var err error
+		if artifacts, err = bundleAll(app, dir); err != nil {
+			return auto.Stack{}, err
+		}
 	}
 	secrets, err := secretValues(app, dir, stage)
 	if err != nil {
@@ -235,8 +251,13 @@ func Destroy(ctx context.Context, app config.App, dir, stage string, allowDelete
 			return errors.New("destroy preview reported no changes list")
 		}
 	}
-	_, err = s.Destroy(ctx, optdestroy.ProgressStreams(w), optdestroy.Remove()) // state goes too: nothing left to track
-	return err
+	if _, err = s.Destroy(ctx, optdestroy.ProgressStreams(w), optdestroy.Remove()); err != nil { // state goes too
+		return err
+	}
+	if stage == "local" {
+		return nil
+	}
+	return deleteBuilds(ctx, app, stage)
 }
 
 // bundleAll writes each function's zip under <dir>/.slsv/build and returns their paths.

@@ -51,6 +51,22 @@ Site buckets are not data stores: their content is rebuilt on every deploy, so r
 
 On the `local` stage, `slsv dev` replaces and deletes data stores freely, and buckets are emptied on delete. `slsv destroy --stage local` removes everything without asking: local data is disposable.
 
+## Rollback
+
+Every cloud deploy keeps its function code (the bundled zips) in the state bucket, under
+`builds/<stage>/<build>/`. The newest 10 builds per stage are kept.
+
+```sh
+slsv rollback --stage prod --list        # kept builds, newest first
+slsv rollback --stage prod               # redeploy the build before the latest
+slsv rollback --stage prod --to 20261213-174156.190
+```
+
+A rollback redeploys **function code only**, with your current `slsv.yml`, and never rebuilds,
+so it works even when the source has moved on. Data, infrastructure config, workers and sites
+stay as they are. A function added after that build can't be rolled back: deploy instead.
+`slsv destroy` deletes the stage's builds along with everything else.
+
 ## Concurrent runs
 
 Pulumi locks the stack while an update runs, so two deploys of the same stage can't interleave. Different stages never share a lock.

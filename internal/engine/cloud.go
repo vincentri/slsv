@@ -23,6 +23,7 @@ import (
 // cloud is where a cloud stage's state lives.
 type cloud struct {
 	region string
+	bucket string            // the state bucket; also holds past builds (builds.go)
 	env    map[string]string // Pulumi workspace env: backend URL, passphrase, profile
 }
 
@@ -62,7 +63,7 @@ func cloudState(ctx context.Context, app config.App) (cloud, error) {
 	if app.AWS.Profile != "" {
 		env["AWS_PROFILE"] = app.AWS.Profile
 	}
-	return cloud{region: cfg.Region, env: env}, nil
+	return cloud{region: cfg.Region, bucket: bucket, env: env}, nil
 }
 
 // AWSConfig is the AWS SDK config of a cloud stage: its profile, and always the region from
