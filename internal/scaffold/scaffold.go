@@ -14,9 +14,9 @@ import (
 	"github.com/vincentri/slsv"
 )
 
-// Init creates app name in dir: the demo app, or a minimal one HTTP function. It refuses a
-// folder that already holds an slsv.yml.
-func Init(dir, name string, demo bool) error {
+// Init creates app name in dir: the demo app, or a minimal one HTTP function, plus CI
+// workflows that install with package manager pm. It refuses to overwrite any file.
+func Init(dir, name string, demo bool, pm string) error {
 	if _, err := os.Stat(filepath.Join(dir, "slsv.yml")); err == nil {
 		return fmt.Errorf("%s already has an slsv.yml", dir)
 	}
@@ -47,6 +47,9 @@ func Init(dir, name string, demo bool) error {
 		}
 		files = minimal(name, meta.Version)
 		files["AGENTS.md"] = string(agents)
+	}
+	for rel, body := range ciWorkflows(pm) {
+		files[rel] = body
 	}
 	var clash []string
 	for rel := range files {

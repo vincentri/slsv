@@ -82,6 +82,8 @@ nav:
       - SQL & caches: services/caches-databases.md
       - Workers: services/workers.md
       - Sites: services/sites.md
+  - Guides:
+      - CI and preview stages: guides/ci.md
   - Reference:
       - slsv.yml schema: reference/slsv-yml.md
       - Env contract: reference/env-contract.md

@@ -10,6 +10,7 @@ databases:
     type: postgres                   # postgres | mysql
     name: primary                    # SQL database name (default: the resource name)
     seed: ./schema.sql               # run once, when the database is first created
+    migrations: ./drizzle            # applied in name order, each once
 
 caches:
   session:
@@ -34,7 +35,9 @@ await cache("session").set("k", "v");
 
 `sql(name, { schema })` returns a typed [Drizzle](https://orm.drizzle.team) client. `cache(name)` speaks the Redis protocol. See the [SDK reference](../reference/sdk/index.md).
 
-`seed` runs (through `docker exec` into the database container) only when the instance is created, not on later deploys. Local data is disposable: deleting or recreating a database or cache needs no flag.
+`migrations` applies every `.sql` file in that folder, in name order, on each `slsv dev`/deploy; applied files are recorded in a `slsv_migrations` table and never run again. That's the folder `drizzle-kit generate` writes, so a Drizzle schema works as is (its `--> statement-breakpoint` markers are handled). Postgres migrations run in a transaction; MySQL can't roll back DDL, so a MySQL migration that fails halfway must be fixed by hand. Saving a new migration during `slsv dev` applies it.
+
+`seed` runs after migrations, only when the instance is created, not on later deploys. Both run through `docker exec` into the database container. Local data is disposable: deleting or recreating a database or cache needs no flag.
 
 Floci reports `localhost` for cache endpoints, which a Lambda container can't reach, so slsv looks up the Valkey container's bridge IP instead.
 

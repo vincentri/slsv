@@ -45,6 +45,11 @@ func up(ctx context.Context, s auto.Stack, app config.App, dir string, w io.Writ
 	go createdSQL(ch, done)
 	res, upErr := s.Up(ctx, optup.ProgressStreams(w), optup.EventStreams(ch))
 	created, _ := receive(done)
+	if upErr == nil { // migrations are tracked, so a failed update just applies them next run
+		if err := migrate(app, dir, w); err != nil {
+			return Outputs{}, nil, err
+		}
+	}
 	// Seed even when a later resource failed: next run sees the database as unchanged and
 	// would never seed it.
 	if err := seed(app, dir, created); err != nil {

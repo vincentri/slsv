@@ -10,8 +10,9 @@ import (
 	"github.com/vincentri/slsv/internal/config"
 )
 
-// secretValues reads each declared secret from, highest precedence first: .env.local (local
-// stage only, never sent to the cloud), .env.<stage>, .env. Every secret must have a value.
+// secretValues reads each declared secret from, highest precedence first: the process
+// environment (how CI passes secrets), .env.local (local stage only, never sent to the cloud),
+// .env.<stage>, .env. Every secret must have a value.
 func secretValues(app config.App, dir, stage string) (map[string]string, error) {
 	files := []string{".env." + stage, ".env"}
 	if stage == "local" {
@@ -35,7 +36,10 @@ func secretValues(app config.App, dir, stage string) (map[string]string, error) 
 	out := map[string]string{}
 	var missing []string
 	for _, s := range app.Secrets {
-		v, ok := merged[s]
+		v, ok := os.LookupEnv(s)
+		if !ok {
+			v, ok = merged[s]
+		}
 		if !ok {
 			missing = append(missing, s)
 			continue
@@ -43,7 +47,7 @@ func secretValues(app config.App, dir, stage string) (map[string]string, error) 
 		out[s] = v
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("no value for secrets %s: set them in %s", strings.Join(missing, ", "), strings.Join(files, " or "))
+		return nil, fmt.Errorf("no value for secrets %s: set them in the environment or %s", strings.Join(missing, ", "), strings.Join(files, " or "))
 	}
 	return out, nil
 }

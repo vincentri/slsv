@@ -224,11 +224,11 @@ func runInit(args []string) int {
 		fmt.Fprintf(os.Stderr, "app name %q: use lowercase letters, digits and dashes, starting with a letter\n", name)
 		return 1
 	}
-	if err := scaffold.Init(dir, name, *demo); err != nil {
+	pm := scaffold.PackageManager(os.Getenv("npm_config_user_agent"), func(c string) bool { _, err := exec.LookPath(c); return err == nil })
+	if err := scaffold.Init(dir, name, *demo, pm); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	pm := scaffold.PackageManager(os.Getenv("npm_config_user_agent"), func(c string) bool { _, err := exec.LookPath(c); return err == nil })
 	folders := []string{dir}
 	if *demo {
 		folders = append(folders, filepath.Join(dir, "frontend"))

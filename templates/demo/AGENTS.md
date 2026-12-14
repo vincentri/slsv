@@ -16,6 +16,10 @@ to real providers. Handler code never changes between the two.
   bucket, database, cache, queue) is refused unless `--allow-delete`.
 - `slsv destroy --stage <s>` — tear a stage down (same `--allow-delete` rule).
 - `slsv logs [--stage <s>] [function]` — stream function logs.
+- `slsv rollback --stage <s> [--to <build> | --list]` — redeploy an earlier build's function code.
+
+Add `--json` to `lint`, `plan`, `deploy`, `destroy` and `rollback` for machine-readable output
+(problems print as `[]` when there are none).
 
 Stage `local` is `slsv dev`. Every other stage is a cloud stage and needs `aws.region` (usually
 under `stages.<s>.aws`). Resources are named `<app>-<stage>-<name>`.
@@ -51,9 +55,21 @@ Don't add Express or Hono. Split functions by trigger (`http`, `queue`, `schedul
 
 ## Secrets and env
 
-- Secret names go in `secrets:`; values in `.env.local` (local stage only), `.env.<stage>`, or
-  `.env` (first wins). Never commit them.
+- Secret names go in `secrets:`; values come from the environment (CI), then `.env.local`
+  (local stage only), `.env.<stage>`, `.env` (first wins). Never commit them.
 - Plain config per function: `functions.<fn>.env: { KEY: value }`.
+
+## SQL schema changes
+
+Postgres/MySQL: put migrations in the folder `databases.<n>.migrations` names (e.g.
+`drizzle-kit generate` output). Never edit an applied migration; add a new file. `slsv dev`
+applies a new file when it's saved.
+
+## CI
+
+`.github/workflows/deploy.yml` deploys `main` to `prod`; `preview.yml` deploys each pull request
+to `pr-<number>` and destroys it on close. AWS access is GitHub OIDC (`AWS_ROLE_ARN` repo
+variable). New secrets must also be added to the workflows' `env:`.
 
 ## Layout
 

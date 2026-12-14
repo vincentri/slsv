@@ -7,7 +7,8 @@ import (
 )
 
 func TestClassify(t *testing.T) {
-	app := config.App{Sites: map[string]config.Site{"web": {Path: "frontend"}}, Workers: map[string]config.Worker{"clip": {Image: "./worker"}}}
+	app := config.App{Sites: map[string]config.Site{"web": {Path: "frontend"}}, Workers: map[string]config.Worker{"clip": {Image: "./worker"}},
+		Databases: map[string]config.Database{"main": {Type: "postgres", Migrations: "./drizzle"}}}
 	for _, c := range []struct {
 		name  string
 		paths []string
@@ -22,6 +23,7 @@ func TestClassify(t *testing.T) {
 		{"site has its own dev server", []string{"/app/frontend/src/App.tsx"}, nothing},
 		{"envy source file is code", []string{"/app/src/.envy.ts"}, swap},
 		{"worker edit rebuilds its image", []string{"/app/worker/main.py"}, redeploy},
+		{"new migration applies", []string{"/app/drizzle/0003_x.sql"}, redeploy},
 		{"nested .env is just a file", []string{"/app/src/.env"}, swap},
 	} {
 		if got := classify(app, "/app", c.paths); got != c.want {

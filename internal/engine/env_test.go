@@ -35,3 +35,13 @@ func TestSecretValuesComeFromEnvFilesInPrecedenceOrder(t *testing.T) {
 		t.Fatalf("expected a missing-secrets error naming the files, got %v", err)
 	}
 }
+
+func TestProcessEnvOverridesEnvFiles(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".env.prod"), []byte("STRIPE_KEY=from-file\n"), 0o644)
+	t.Setenv("STRIPE_KEY", "from-ci")
+	got, err := secretValues(config.App{Secrets: []string{"STRIPE_KEY"}}, dir, "prod")
+	if err != nil || got["STRIPE_KEY"] != "from-ci" {
+		t.Errorf("CI passes secrets as env vars: %v %v", got, err)
+	}
+}

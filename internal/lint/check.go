@@ -32,6 +32,13 @@ func Check(app config.App, dir, stage string) []config.Problem {
 			ps = append(ps, config.Problem{Path: path, Message: fmt.Sprintf("%s does not export %s", file, export)})
 		}
 	}
+	for name, db := range app.Databases {
+		for key, p := range map[string]string{"seed": db.Seed, "migrations": db.Migrations} {
+			if _, err := os.Stat(filepath.Join(dir, p)); p != "" && err != nil {
+				ps = append(ps, config.Problem{Path: "databases." + name + "." + key, Message: p + " not found"})
+			}
+		}
+	}
 	sdkProblems, used := checkSDKCalls(app, dir)
 	ps = append(ps, sdkProblems...)
 	ps = append(ps, unused(app, used)...)

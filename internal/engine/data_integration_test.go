@@ -468,3 +468,44 @@ func onFloci(apiURL string) string {
 	id := strings.SplitN(strings.TrimPrefix(apiURL, "https://"), ".", 2)[0]
 	return FlociURL + "/execute-api/" + id + "/$default"
 }
+
+// Migrations apply in filename order, each exactly once, on Postgres and MySQL; drizzle-kit's
+// statement-breakpoint markers are accepted.
+func TestMigrationsApplyOnce(t *testing.T) {
+	dir := t.TempDir()
+	for n, b := range map[string]string{
+		"slsv.yml": `
+app: itmig
+provider: aws
+databases:
+  pg: { type: postgres, migrations: ./drizzle }
+  my: { type: mysql, migrations: ./drizzle }
+functions:
+  api:
+    handler: src/api.handler
+    runtime: node22
+    timeout: 30
+    http: [{ method: GET, path: /n }]
+`,
+		"drizzle/0000_init.sql":      "CREATE TABLE t (n int);\n--> statement-breakpoint\nINSERT INTO t VALUES (1);\n",
+		"drizzle/0001_more.sql":      "INSERT INTO t VALUES (10);\n",
+		"drizzle/meta/_journal.json": "{}",
+		"src/api.ts": `import { sql, sqlExpr } from "@slsv/sdk";
+export const handler = async () => {
+  const pg: any = await sql("pg").execute(sqlExpr` + "`select sum(n)::int as n from t`" + `);
+  const my: any = await sql("my").execute(sqlExpr` + "`select cast(sum(n) as signed) as n from t`" + `);
+  return { statusCode: 200, body: JSON.stringify({ pg: pg.rows[0].n, my: Number(my[0][0].n) }) };
+};`,
+	} {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(b), 0o644)
+	}
+	linkSDK(t, dir)
+	out := deploy(t, dir)
+	poll(t, out.APIURL+"/n", `{"pg":11,"my":11}`)
+	// A new migration applies on the next deploy; the old ones don't run again.
+	os.WriteFile(filepath.Join(dir, "drizzle/0002_again.sql"), []byte("INSERT INTO t VALUES (100);\n"), 0o644)
+	out = deploy(t, dir)
+	poll(t, out.APIURL+"/n", `{"pg":111,"my":111}`)
+}

@@ -143,6 +143,9 @@ func (app App) validate() []Problem {
 		if slices.Contains(DatabaseTypes, db.Type) {
 			ps.hosted(path, db.Provider, app.Provider, db.Type)
 		}
+		if (db.Seed != "" || db.Migrations != "") && db.Type == "dynamodb" {
+			ps.add(path, "seed and migrations are for postgres and mysql", "")
+		}
 		if db.Type == "dynamodb" && db.PartitionKey == nil {
 			ps.add(path+".partitionKey", "partitionKey is required for dynamodb", "e.g. `partitionKey: { name: id, type: S }`")
 		}

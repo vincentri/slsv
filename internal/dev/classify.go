@@ -28,14 +28,26 @@ func classify(app config.App, dir string, paths []string) action {
 		if filepath.Dir(p) == dir && (base == "slsv.yml" || envFile.MatchString(base)) {
 			return redeploy
 		}
-		if inWorker(app, dir, p) {
-			return redeploy // rebuild and push the image; hot swap only covers functions
+		if inWorker(app, dir, p) || inMigrations(app, dir, p) {
+			return redeploy // rebuild the image / apply the migration; hot swap only covers functions
 		}
 		if !ignored(app, dir, p) {
 			out = swap
 		}
 	}
 	return out
+}
+
+func inMigrations(app config.App, dir, p string) bool {
+	for _, db := range app.Databases {
+		if db.Migrations == "" {
+			continue
+		}
+		if r, err := filepath.Rel(filepath.Join(dir, db.Migrations), p); err == nil && !strings.HasPrefix(r, "..") {
+			return true
+		}
+	}
+	return false
 }
 
 func inWorker(app config.App, dir, p string) bool {

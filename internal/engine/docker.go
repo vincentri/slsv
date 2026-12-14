@@ -53,6 +53,26 @@ func sqlContainer(engine, dbName string) (string, error) {
 }
 
 // execSQL pipes script into the database's own CLI inside its container.
+// querySQL runs query and returns its rows, unaligned without headers.
+func querySQL(engine, dbName, query string) (string, error) {
+	id, err := sqlContainer(engine, dbName)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"exec", id, "psql", "-U", sqlUser, "-d", dbName, "-tA", "-c", query}
+	if engine == "mysql" {
+		args = []string{"exec", id, "mysql", "-u" + sqlUser, "-p" + sqlPassword, "-N", "-B", "-e", query, dbName}
+	}
+	var stderr strings.Builder
+	cmd := exec.Command("docker", args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
 func execSQL(engine, dbName, script string) error {
 	id, err := sqlContainer(engine, dbName)
 	if err != nil {
