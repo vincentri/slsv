@@ -14,6 +14,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,13 +37,23 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # pulumi-aws's generated packages need more memory to compile than the runner has:
+      # without swap the runner is OOM-killed and loses contact.
+      - name: Add swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h
+
       # Binaries for darwin/linux × amd64/arm64, GitHub release, Homebrew cask (when
       # HOMEBREW_TAP_TOKEN is set).
       - uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
-          args: release --clean --parallelism 1 # pulumi-aws compiles need ~all the runner memory
+          args: release --clean --parallelism 1 # one target at a time (memory)
         env:
+          GOFLAGS: -p=1 # one package compiles at a time: lower peak memory
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
