@@ -72,7 +72,7 @@ slsv is a Go CLI (`cmd/slsv`, `internal/`) on a hidden Pulumi engine (Automation
 
 The CLI and `@slsv/sdk` release independently (ADR 0006); the env contract is the compatibility boundary.
 
-- **CLI:** `gh workflow run release.yml -f version=X.Y.Z` tags `vX.Y.Z`, then goreleaser builds darwin/linux × amd64/arm64, creates the GitHub release and (with `HOMEBREW_TAP_TOKEN`) updates the `vincentri/homebrew-tap` cask; `npm/publish.mjs` publishes `@slsv/cli` (wrapper) plus `@slsv/cli-<os>-<cpu>` binary packages.
+- **CLI:** `gh workflow run release.yml -f version=X.Y.Z` tags `vX.Y.Z`, builds darwin/linux × amd64/arm64 in four parallel jobs, then creates the GitHub release, writes the `vincentri/homebrew-tap` cask (`HOMEBREW_TAP_TOKEN`) and runs `npm/publish.mjs` for `@slsv/cli` (wrapper) plus `@slsv/cli-<os>-<cpu>` binary packages. Re-runnable with the same version.
 - **SDK:** changesets (`pnpm changeset`, then `release-sdk.yml`). `pnpm -r publish`, NOT `changeset publish` (changesets 2.31.0's publisher masks real publish errors as a cryptic TypeError).
 
 ## Hard rule: the local stage runs every resource in Floci

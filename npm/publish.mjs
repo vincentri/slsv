@@ -1,17 +1,16 @@
-// Publishes @slsv/cli for one release: a package per platform binary that goreleaser built
-// (from its dist/artifacts.json), then the @slsv/cli wrapper depending on all of them.
-// Usage: node npm/publish.mjs <version> <artifacts.json> [--dry-run]
+// Publishes @slsv/cli for one release: a package per platform binary (from the release's
+// slsv_<os>_<arch>.tar.gz archives in <dist>), then the @slsv/cli wrapper depending on all of them.
+// Usage: node npm/publish.mjs <version> <dist> [--dry-run]
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
-const [version, artifacts, ...flags] = process.argv.slice(2);
-if (!version || !artifacts) throw new Error("usage: node npm/publish.mjs <version> <artifacts.json> [--dry-run]");
+const [version, dist, ...flags] = process.argv.slice(2);
+if (!version || !dist) throw new Error("usage: node npm/publish.mjs <version> <dist> [--dry-run]");
 const dry = flags.includes("--dry-run");
 const os = { darwin: "darwin", linux: "linux" };
 const cpu = { amd64: "x64", arm64: "arm64" };
-const root = dirname(artifacts) + "/..";
 
 const published = (name) => {
   try {
@@ -26,12 +25,14 @@ const publish = (dir, name) => {
 };
 
 const platforms = {};
-for (const a of JSON.parse(readFileSync(artifacts, "utf8"))) {
-  if (a.type !== "Binary" || !os[a.goos] || !cpu[a.goarch]) continue;
+for (const archive of readdirSync(dist)) {
+  const m = archive.match(/^slsv_(\w+)_(\w+)\.tar\.gz$/);
+  if (!m || !os[m[1]] || !cpu[m[2]]) continue;
+  const a = { goos: m[1], goarch: m[2] };
   const name = `@slsv/cli-${os[a.goos]}-${cpu[a.goarch]}`;
   const dir = mkdtempSync(join(tmpdir(), "slsv-npm-"));
   mkdirSync(join(dir, "bin"));
-  copyFileSync(join(root, a.path), join(dir, "bin", "slsv"));
+  execFileSync("tar", ["xzf", join(dist, archive), "-C", join(dir, "bin"), "slsv"]);
   chmodSync(join(dir, "bin", "slsv"), 0o755);
   writeFileSync(
     join(dir, "package.json"),

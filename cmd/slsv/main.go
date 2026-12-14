@@ -24,7 +24,7 @@ import (
 	"github.com/vincentri/slsv/internal/scaffold"
 )
 
-// version is set at release time (goreleaser ldflags).
+// version is set at release time (-ldflags -X main.version, release.yml).
 var version = "dev"
 
 const usage = `usage:

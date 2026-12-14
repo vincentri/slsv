@@ -1,6 +1,7 @@
 name: Release CLI
 
 # Actions tab → Run workflow, or: gh workflow run release.yml -f version=0.3.0
+# Re-runnable with the same version: every step skips or overwrites what's already done.
 on:
   workflow_dispatch:
     inputs:
@@ -12,20 +13,16 @@ permissions:
   contents: write # tag + GitHub release
 
 jobs:
-  release:
+  tag:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # goreleaser builds the changelog from history
-
-      # Idempotent so a failed release can be re-run with the same version.
       - name: Tag v${{ inputs.version }}
         env:
           V: ${{ inputs.version }}
         run: |
           [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "not a semver: $V"; exit 1; }
+          git fetch -q --tags
           if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
             [ "$(git rev-list -n1 "v$V")" = "$(git rev-parse HEAD)" ] || { echo "v$V already exists on another commit"; exit 1; }
           else
@@ -33,9 +30,28 @@ jobs:
             git push origin "v$V"
           fi
 
+  # One target per job, in parallel: each compile gets a whole runner's memory.
+  build:
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        goos: [darwin, linux] # ponytail: no Windows build: site dev servers use Unix process groups (internal/dev/sites.go).
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false # one shared key for all four targets; cached per target below
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-${{ matrix.goos }}-${{ matrix.goarch }}-
 
       # pulumi-aws's generated packages need more memory to compile than the runner has:
       # without swap the runner is OOM-killed and loses contact.
@@ -44,18 +60,102 @@ jobs:
           sudo swapoff -a || true
           sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2
           sudo mkswap /swapfile2 && sudo swapon /swapfile2
-          free -h
 
-      # Binaries for darwin/linux × amd64/arm64, GitHub release, Homebrew cask (when
-      # HOMEBREW_TAP_TOKEN is set).
-      - uses: goreleaser/goreleaser-action@v6
-        with:
-          version: "~> v2"
-          args: release --clean --parallelism 1 # one target at a time (memory)
+      - name: Build slsv_${{ matrix.goos }}_${{ matrix.goarch }}
         env:
-          GOFLAGS: -p=1 # one package compiles at a time: lower peak memory
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          V: ${{ inputs.version }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          GOFLAGS: -p=2 # bounded parallelism: lower peak memory
+        run: |
+          go build -trimpath -ldflags "-s -w -X main.version=$V" -o slsv ./cmd/slsv
+          tar czf "slsv_${GOOS}_${GOARCH}.tar.gz" slsv LICENSE README.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slsv_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: slsv_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: GitHub release
+        env:
+          V: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          sha256sum slsv_*.tar.gz > checksums.txt
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release upload "v$V" slsv_*.tar.gz checksums.txt --clobber
+          else
+            gh release create "v$V" slsv_*.tar.gz checksums.txt --verify-tag --generate-notes --title "v$V"
+          fi
+
+      # brew install vincentri/tap/slsv. HOMEBREW_TAP_TOKEN (repo secret) can write
+      # contents of vincentri/homebrew-tap.
+      - name: Homebrew cask
+        env:
+          V: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          sha() { grep " slsv_$1.tar.gz$" dist/checksums.txt | cut -d' ' -f1; }
+          url="https://github.com/vincentri/slsv/releases/download/v$V"
+          cat > slsv.rb <<RUBY
+          cask "slsv" do
+            name "slsv"
+            desc "One slsv.yml, run locally on Floci, deployed to AWS."
+            homepage "https://github.com/vincentri/slsv"
+            version "$V"
+
+            livecheck do
+              skip "Auto-generated on release."
+            end
+
+            binary "slsv"
+
+            on_macos do
+              on_intel do
+                url "$url/slsv_darwin_amd64.tar.gz"
+                sha256 "$(sha darwin_amd64)"
+              end
+              on_arm do
+                url "$url/slsv_darwin_arm64.tar.gz"
+                sha256 "$(sha darwin_arm64)"
+              end
+            end
+
+            on_linux do
+              on_intel do
+                url "$url/slsv_linux_amd64.tar.gz"
+                sha256 "$(sha linux_amd64)"
+              end
+              on_arm do
+                url "$url/slsv_linux_arm64.tar.gz"
+                sha256 "$(sha linux_arm64)"
+              end
+            end
+
+            # The binary isn't notarized; drop the quarantine flag so macOS runs it.
+            postflight do
+              if OS.mac?
+                system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/slsv"]
+              end
+            end
+          end
+          RUBY
+          old=$(gh api repos/vincentri/homebrew-tap/contents/Casks/slsv.rb --jq .sha 2>/dev/null || true)
+          gh api -X PUT repos/vincentri/homebrew-tap/contents/Casks/slsv.rb \
+            -f message="slsv $V" -f content="$(base64 -w0 slsv.rb)" ${old:+-f sha="$old"} --jq .commit.html_url
 
       - uses: actions/setup-node@v4
         with:
@@ -63,7 +163,7 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       # `npm i -g @slsv/cli`: one package per platform binary plus the wrapper.
-      - run: node npm/publish.mjs "$V" dist/artifacts.json
+      - run: node npm/publish.mjs "$V" dist
         env:
           V: ${{ inputs.version }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
