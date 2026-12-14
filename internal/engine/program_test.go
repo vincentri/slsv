@@ -3,6 +3,8 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/vincentri/slsv/internal/plugin"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +13,18 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/vincentri/slsv/internal/config"
 )
+
+// The Pulumi engine runs this test binary as slsv's provider plugin (Neon, Upstash), the same
+// way it runs the slsv binary.
+func TestMain(m *testing.M) {
+	if plugin.Serving() {
+		if err := plugin.Serve("test"); err != nil {
+			panic(err)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
 
 // recorded is one resource the program registered.
 type recorded struct {
@@ -37,6 +51,9 @@ func (m *mocks) NewResource(a pulumi.MockResourceArgs) (string, resource.Propert
 	out["port"] = resource.NewNumberProperty(5432)
 	out["primaryEndpointAddress"] = resource.NewStringProperty("10.0.0.6")
 	out["apiEndpoint"] = resource.NewStringProperty("https://abc.execute-api.us-east-1.amazonaws.com")
+	if strings.HasPrefix(a.TypeToken, "slsv:index:") {
+		out["url"] = resource.NewStringProperty("secret-url-of-" + a.Name)
+	}
 	if a.TypeToken == "aws:acm/certificate:Certificate" {
 		out["domainValidationOptions"] = resource.NewArrayProperty([]resource.PropertyValue{resource.NewObjectProperty(resource.PropertyMap{
 			"resourceRecordName": resource.NewStringProperty("_x.api.shop.com."), "resourceRecordType": resource.NewStringProperty("CNAME"),
@@ -72,7 +89,7 @@ func runWith(t *testing.T, yml, stage string, allowDelete bool) []recorded {
 	m := &mocks{}
 	in := Inputs{Artifacts: map[string]string{}, Secrets: map[string]string{}, WorkerImages: map[string]string{},
 		ContainerIP: func(name string) (string, error) { return "172.17.0.9", nil }, Region: "eu-west-1", AllowDelete: allowDelete,
-		CloudflareToken: "cf-token", Zones: map[string]string{"api.shop.com": "zone-123", "docs.shop.com": "zone-123", "blog.shop.com": "zone-123"}}
+		Tokens: map[string]string{"CLOUDFLARE_API_TOKEN": "cf-token"}, Zones: map[string]string{"api.shop.com": "zone-123", "docs.shop.com": "zone-123", "blog.shop.com": "zone-123"}}
 	for name := range app.Functions {
 		in.Artifacts[name] = "/tmp/" + name + ".zip"
 	}
@@ -754,4 +771,36 @@ functions:
 	if a := find(t, got, "aws:iam/rolePolicyAttachment:RolePolicyAttachment", "functions-xray"); !strings.Contains(a.Inputs["policyArn"].StringValue(), "AWSXRayDaemonWriteAccess") {
 		t.Errorf("xray %v", a.Inputs)
 	}
+}
+
+func TestNeonAndUpstashOnCloudStages(t *testing.T) {
+	yml := `
+app: shop
+provider: aws
+aws: { region: eu-west-1 }
+databases:
+  orders: { type: postgres, provider: neon, name: orders_db }
+caches:
+  hot: { type: valkey, provider: upstash }
+functions:
+  api: { handler: src/api.handler, runtime: node22 }
+`
+	got := run(t, yml, "prod")
+	db := find(t, got, "slsv:index:NeonDatabase", "orders")
+	if db.Inputs["project"].StringValue() != "slsv-shop" || db.Inputs["branch"].StringValue() != "prod-orders" ||
+		db.Inputs["database"].StringValue() != "orders_db" || db.Inputs["region"].StringValue() != "eu-west-1" || !db.Protect {
+		t.Errorf("neon %v protect=%v", db.Inputs, db.Protect)
+	}
+	cache := find(t, got, "slsv:index:UpstashRedis", "hot")
+	if cache.Inputs["name"].StringValue() != "shop-prod-hot" || cache.Inputs["region"].StringValue() != "eu-west-1" || !cache.Protect {
+		t.Errorf("upstash %v", cache.Inputs)
+	}
+	e := env(t, find(t, got, "aws:lambda/function:Function", "api"))
+	if e["DATABASE_ORDERS"].StringValue() != "secret-url-of-orders" || e["REDIS_HOT"].StringValue() != "secret-url-of-hot" {
+		t.Errorf("env %v", e)
+	}
+	// Locally the same app runs on Floci (ADR 0003).
+	local := run(t, yml, "local")
+	find(t, local, "aws:rds/instance:Instance", "orders")
+	find(t, local, "aws:elasticache/replicationGroup:ReplicationGroup", "hot")
 }

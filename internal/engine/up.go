@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"github.com/vincentri/slsv/internal/build"
 	"github.com/vincentri/slsv/internal/config"
+	"github.com/vincentri/slsv/internal/plugin"
 )
 
 // Outputs are what a deployed stage exposes.
@@ -41,22 +43,16 @@ func Up(ctx context.Context, app config.App, dir, stage string, w io.Writer) (Ou
 }
 
 func up(ctx context.Context, s auto.Stack, app config.App, dir string, w io.Writer) (Outputs, auto.OutputMap, error) {
-	ch, done := make(chan events.EngineEvent), make(chan map[string]bool, 1)
-	go createdSQL(ch, done)
-	res, upErr := s.Up(ctx, optup.ProgressStreams(w), optup.EventStreams(ch))
-	created, _ := receive(done)
-	if upErr == nil { // migrations are tracked, so a failed update just applies them next run
-		if err := migrate(app, dir, w); err != nil {
-			return Outputs{}, nil, err
-		}
+	res, err := s.Up(ctx, optup.ProgressStreams(w))
+	if err != nil {
+		return Outputs{}, nil, err // migrations are tracked: the next run applies them
 	}
-	// Seed even when a later resource failed: next run sees the database as unchanged and
-	// would never seed it.
-	if err := seed(app, dir, created); err != nil {
-		return Outputs{}, nil, errors.Join(upErr, err)
+	values := map[string]any{}
+	for k, v := range res.Outputs {
+		values[k] = v.Value
 	}
-	if upErr != nil {
-		return Outputs{}, nil, upErr
+	if err := migrate(app, dir, sqlRunners(ctx, app, s.Name(), values), w); err != nil {
+		return Outputs{}, nil, err
 	}
 	out := Outputs{Sites: map[string]string{}}
 	out.APIURL, _ = res.Outputs["apiUrl"].Value.(string)
@@ -151,7 +147,7 @@ func prepare(ctx context.Context, app config.App, dir, stage string, allowDelete
 	in := Inputs{Artifacts: artifacts, Secrets: secrets, ContainerIP: containerIP, AllowDelete: allowDelete,
 		WorkerImages: images, Push: dockerPush}
 	if stage != "local" {
-		if err := domainInputs(ctx, app, stage, &in); err != nil {
+		if err := providerInputs(ctx, app, stage, &in); err != nil {
 			return auto.Stack{}, err
 		}
 	}
@@ -228,7 +224,7 @@ func notDeployedYet(app config.App) []string {
 func Destroy(ctx context.Context, app config.App, dir, stage string, allowDelete bool, w io.Writer) error {
 	var in Inputs
 	if stage != "local" {
-		if err := domainInputs(ctx, app, stage, &in); err != nil { // DNS records need the current token
+		if err := providerInputs(ctx, app, stage, &in); err != nil { // deleting needs the providers' tokens
 			return err
 		}
 	}
@@ -311,11 +307,14 @@ func stack(ctx context.Context, app config.App, dir, stage string, in Inputs) (a
 			return auto.Stack{}, err
 		}
 		env, in.Region = c.env, c.region
-		if in.CloudflareToken != "" {
-			env["CLOUDFLARE_API_TOKEN"] = in.CloudflareToken
-		}
+		maps.Copy(env, in.Tokens)
 	}
-	proj := workspace.Project{Name: tokens.PackageName("slsv-" + app.Name), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}
+	plugins, err := plugin.Dir() // slsv serves its own provider (Neon, Upstash) to the engine
+	if err != nil {
+		return auto.Stack{}, err
+	}
+	proj := workspace.Project{Name: tokens.PackageName("slsv-" + app.Name), Runtime: workspace.NewProjectRuntimeInfo("go", nil),
+		Plugins: &workspace.Plugins{Providers: []workspace.PluginOptions{{Name: "slsv", Path: plugins}}}}
 	cli, err := pulumiCLI(ctx)
 	if err != nil {
 		return auto.Stack{}, err

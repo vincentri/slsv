@@ -1,6 +1,6 @@
 # SQL databases & caches
 
-Postgres, MySQL and Redis/Valkey. Today they run on the **`local` stage only**; cloud stages need a hosted provider or a connection string you bring.
+Postgres, MySQL and Redis/Valkey. On the `local` stage they run on Floci; on cloud stages Postgres runs on Neon and caches on Upstash, or you bring a connection string.
 
 ## Local stage
 
@@ -9,7 +9,7 @@ databases:
   primary:
     type: postgres                   # postgres | mysql
     name: primary                    # SQL database name (default: the resource name)
-    seed: ./schema.sql               # run once, when the database is first created
+    seed: ./schema.sql               # run once, after migrations
     migrations: ./drizzle            # applied in name order, each once
 
 caches:
@@ -37,7 +37,7 @@ await cache("session").set("k", "v");
 
 `migrations` applies every `.sql` file in that folder, in name order, on each `slsv dev`/deploy; applied files are recorded in a `slsv_migrations` table and never run again. That's the folder `drizzle-kit generate` writes, so a Drizzle schema works as is (its `--> statement-breakpoint` markers are handled). Postgres migrations run in a transaction; MySQL can't roll back DDL, so a MySQL migration that fails halfway must be fixed by hand. Saving a new migration during `slsv dev` applies it.
 
-`seed` runs after migrations, only when the instance is created, not on later deploys. Both run through `docker exec` into the database container. Local data is disposable: deleting or recreating a database or cache needs no flag.
+`seed` runs once, after migrations, and is recorded in `slsv_migrations` like them: a recreated database is seeded again. Locally both run through `docker exec` into the database container; on Neon, over the connection string. Local data is disposable: deleting or recreating a database or cache needs no flag.
 
 Floci reports `localhost` for cache endpoints, which a Lambda container can't reach, so slsv looks up the Valkey container's bridge IP instead.
 
@@ -64,7 +64,25 @@ caches:
     provider: upstash                # local stage: Valkey on Floci
 ```
 
-These pass lint, and work on the `local` stage. **Deploying them to a cloud stage isn't implemented yet:** the deploy stops with `provider "neon" on non-local stages isn't supported yet`. Until it is, use a hosted database or cache through a connection string in `secrets:` and your own driver. See [Secrets → Hosted databases](../architecture/secrets.md#hosted-databases).
+On a cloud stage:
+
+- **Neon.** One Neon project per app, `slsv-<app>`, created in the app's AWS region on first deploy. Each stage gets its own branch per database, `<stage>-<name>`, so stages never share data. `DATABASE_<NAME>` is the branch's pooled connection string. `migrations` and `seed` run against it after each deploy. Destroying the stage deletes its branches (with `--allow-delete`); the project stays.
+- **Upstash.** A Redis database named `<app>-<stage>-<name>` with the app's region as primary region. `REDIS_<NAME>` is its `rediss://` URL (TLS).
+
+Both are data stores: deleting or replacing one needs `--allow-delete`, like a DynamoDB table. Switching a database's or cache's provider never moves data: the deploy reports the old store and stops. With `--allow-delete` the old store is deleted and a new, empty one is created; copy the data yourself first. Changing the AWS region replaces both too.
+
+Each stage and database is its own Neon branch with its own compute, so Neon's branch and compute limits apply to stages × databases.
+
+Credentials are asked for once and saved in SSM, like the Cloudflare token (see [Secrets](../architecture/secrets.md)), or read from the environment:
+
+| Provider | Variable | Value |
+|---|---|---|
+| Neon | `NEON_API_KEY` | an organization API key (Neon console → Organization settings → API keys) |
+| Upstash | `UPSTASH_TOKEN` | `<account email>:<api key>` (Upstash console → Account → Management API) |
+
+They reach slsv's engine through its environment only, never its state. Neon offers the regions `us-east-1`, `us-east-2`, `us-west-2`, `eu-central-1`, `eu-west-2`, `sa-east-1`, `ap-southeast-1` and `ap-southeast-2`; deploying an app in another region with a Neon database fails with that list.
+
+Anything else hosted: a connection string in `secrets:` and your own driver. See [Secrets → Hosted databases](../architecture/secrets.md#hosted-databases).
 
 MySQL has no hosted provider planned; on cloud stages it is bring-your-own URL only.
 

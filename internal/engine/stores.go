@@ -22,12 +22,15 @@ func (d *deployer) sqlDatabases() error {
 		if db.Type != "postgres" && db.Type != "mysql" {
 			continue
 		}
-		if err := d.localOnly("databases."+name, db.Provider); err != nil {
-			return err
-		}
 		dbName := db.Name
 		if dbName == "" {
 			dbName = name
+		}
+		if d.stage != "local" {
+			if err := d.neon(name, dbName, db.Provider); err != nil {
+				return err
+			}
+			continue
 		}
 		inst, err := rds.NewInstance(d.ctx, name, &rds.InstanceArgs{
 			Identifier:        pulumi.String(d.name(name)),
@@ -51,8 +54,11 @@ func (d *deployer) sqlDatabases() error {
 func (d *deployer) caches() error {
 	for _, name := range sortedKeys(d.app.Caches) {
 		c := d.app.Caches[name]
-		if err := d.localOnly("caches."+name, c.Provider); err != nil {
-			return err
+		if d.stage != "local" {
+			if err := d.upstash(name, c.Provider); err != nil {
+				return err
+			}
+			continue
 		}
 		rg, err := elasticache.NewReplicationGroup(d.ctx, name, &elasticache.ReplicationGroupArgs{
 			ReplicationGroupId: pulumi.String(d.name(name)),
@@ -75,11 +81,36 @@ func (d *deployer) caches() error {
 	return nil
 }
 
-// localOnly stops SQL/cache provisioning outside the local stage until SLSV-10 adds the
-// Neon and Upstash providers. Lint already rejects AWS-hosted ones there (ADR 0004).
-func (d *deployer) localOnly(path, provider string) error {
-	if d.stage == "local" {
-		return nil
+// hostedURL is a database or cache slsv's own provider plugin runs (internal/plugin).
+type hostedURL struct {
+	pulumi.CustomResourceState
+	URL pulumi.StringOutput `pulumi:"url"`
+}
+
+// neon runs a postgres database on Neon: the app's project, a branch per stage and database.
+func (d *deployer) neon(name, dbName, provider string) error {
+	if p := cmp.Or(provider, d.app.Provider); p != "neon" {
+		return fmt.Errorf("databases.%s: provider %q can't host it on stage %s", name, p, d.stage) // lint explains
 	}
-	return fmt.Errorf("%s: provider %q on non-local stages isn't supported yet (SLSV-10)", path, cmp.Or(provider, d.app.Provider))
+	var r hostedURL
+	err := d.ctx.RegisterResource("slsv:index:NeonDatabase", name, pulumi.Map{
+		"project": pulumi.String("slsv-" + d.app.Name), "branch": pulumi.String(d.stage + "-" + name),
+		"database": pulumi.String(dbName), "region": pulumi.String(d.in.Region),
+	}, &r, append(d.dataOpts(), pulumi.AdditionalSecretOutputs([]string{"url"}))...)
+	d.env[config.EnvKey("DATABASE", name)] = r.URL
+	d.ctx.Export("database:"+name, r.URL) // migrations connect with it (secret in state)
+	return err
+}
+
+// upstash runs a cache as an Upstash Redis database in the app's region.
+func (d *deployer) upstash(name, provider string) error {
+	if p := cmp.Or(provider, d.app.Provider); p != "upstash" {
+		return fmt.Errorf("caches.%s: provider %q can't host it on stage %s", name, p, d.stage)
+	}
+	var r hostedURL
+	err := d.ctx.RegisterResource("slsv:index:UpstashRedis", name, pulumi.Map{
+		"name": pulumi.String(d.name(name)), "region": pulumi.String(d.in.Region),
+	}, &r, append(d.dataOpts(), pulumi.AdditionalSecretOutputs([]string{"url"}))...)
+	d.env[config.EnvKey("REDIS", name)] = r.URL
+	return err
 }

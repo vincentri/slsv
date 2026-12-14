@@ -193,7 +193,7 @@ type Database struct {
 	Provider     string      `yaml:"provider"`   // overrides the app-level provider
 	Type         string      `yaml:"type"`       // postgres | mysql | dynamodb
 	Name         string      `yaml:"name"`       // SQL database name; defaults to the resource name
-	Seed         string      `yaml:"seed"`       // SQL file run once when the database is first created
+	Seed         string      `yaml:"seed"`       // SQL file run once, after migrations
 	Migrations   string      `yaml:"migrations"` // folder of .sql files applied in name order, each once (drizzle-kit generate output works)
 	PartitionKey *Key        `yaml:"partitionKey"`
 	SortKey      *Key        `yaml:"sortKey"`

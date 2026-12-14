@@ -40,3 +40,11 @@ func TestSiteBucketsAreNotData(t *testing.T) {
 		t.Errorf("site buckets are rebuilt from source: %v", err)
 	}
 }
+
+func TestNeonAndUpstashAreData(t *testing.T) {
+	for _, typ := range []string{"slsv:index:NeonDatabase", "slsv:index:UpstashRedis"} {
+		if err := CheckDataLoss([]Change{{Op: "delete", Type: typ, Name: "x"}}, false); err == nil {
+			t.Errorf("%s holds data", typ)
+		}
+	}
+}

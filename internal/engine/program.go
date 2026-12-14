@@ -35,11 +35,10 @@ type Inputs struct {
 	WorkerImages map[string]string
 	Push         func(image, ref string, login RegistryLogin) error
 	AllowDelete  bool // --allow-delete: data stores may be deleted or replaced
-	// Custom domain DNS (cloud stages with api.domain), resolved before Pulumi runs: the
-	// Cloudflare token (handed to Pulumi through its environment, never the program) and the
-	// zone holding the domain.
-	CloudflareToken string
-	Zones           map[string]string // custom domain -> its Cloudflare zone id
+	// Tokens are provider credentials by env var (CLOUDFLARE_API_TOKEN, NEON_API_KEY,
+	// UPSTASH_TOKEN): handed to the engine's environment, never stored in state.
+	Tokens map[string]string
+	Zones  map[string]string // custom domain -> its Cloudflare zone id
 }
 
 // Program builds every resource of app for stage.

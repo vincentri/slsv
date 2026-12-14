@@ -17,3 +17,4 @@ slsv used to provision with hand-written, idempotent AWS SDK calls and no state 
 - Editing handler code in `slsv dev` bypasses Pulumi and pushes code directly (`updateFunctionCode`), because a Pulumi update takes seconds.
 - Neon and Upstash are custom resources served by the `slsv` binary itself, because their registry packages are deprecated (`pulumi-neon`) or stale (`@upstash/pulumi`).
 - Pulumi and `pulumi-aws` are Apache 2.0, which permits a commercial hosted service later. Each new third-party provider gets a license check.
+- License check, Neon and Upstash (SLSV-10): slsv talks to both through their public HTTP APIs with the user's own API keys, so only their terms of service apply to the user's account, and no provider code ships in slsv. The Pulumi providers for them are not used (`pulumi-neon` is deprecated, `@upstash/pulumi` unmaintained); slsv serves its own resources through `pulumi-go-provider` (Apache 2.0). Migrations reach Neon through `pgx` (MIT).

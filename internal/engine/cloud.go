@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -83,9 +84,10 @@ func AWSConfig(ctx context.Context, app config.App) (aws.Config, error) {
 // CI: a missing token fails with what to set. The CLI sets it when stdin is a terminal.
 var Ask creds.Asker
 
-// domainInputs resolves what custom domains (api.domain, aws sites' domain) need before
-// the program runs: the Cloudflare token (ADR 0007) and the zone holding each domain.
-func domainInputs(ctx context.Context, app config.App, stage string, in *Inputs) error {
+// providerInputs resolves the provider tokens a cloud stage needs (asking for missing ones)
+// and the Cloudflare zone of each custom domain. Tokens of providers slsv.yml no longer uses
+// are still passed along when saved, without asking: their resources are in state to delete.
+func providerInputs(ctx context.Context, app config.App, stage string, in *Inputs) error {
 	var domains []string
 	if app.API != nil && app.API.Domain != "" {
 		domains = append(domains, app.API.Domain)
@@ -99,20 +101,33 @@ func domainInputs(ctx context.Context, app config.App, stage string, in *Inputs)
 	if err != nil {
 		return err
 	}
-	r := creds.Resolver{Store: creds.SSM{Client: ssm.NewFromConfig(cfg)}, App: app.Name, Stage: stage, Ask: Ask}
-	if len(domains) == 0 {
-		// A domain removed from slsv.yml still has DNS records in state to delete: pass the
-		// token along when one is around, without asking for it.
-		r.Ask = nil
-		in.CloudflareToken, _ = r.Get(ctx, creds.Cloudflare)
-		return nil
+	needed := map[string]bool{creds.Cloudflare.Name: len(domains) > 0}
+	for _, db := range app.Databases {
+		needed[creds.Neon.Name] = needed[creds.Neon.Name] || cmp.Or(db.Provider, app.Provider) == "neon"
 	}
-	if in.CloudflareToken, err = r.Get(ctx, creds.Cloudflare); err != nil {
-		return err
+	for _, c := range app.Caches {
+		needed[creds.Upstash.Name] = needed[creds.Upstash.Name] || cmp.Or(c.Provider, app.Provider) == "upstash"
+	}
+	in.Tokens = map[string]string{}
+	saved := creds.Resolver{Store: creds.SSM{Client: ssm.NewFromConfig(cfg)}, App: app.Name, Stage: stage}
+	ask := saved
+	ask.Ask = Ask
+	for _, p := range []creds.Provider{creds.Cloudflare, creds.Neon, creds.Upstash} {
+		r := ask
+		if !needed[p.Name] {
+			r = saved
+			if token, err := r.Get(ctx, p); err == nil {
+				in.Tokens[p.EnvVar] = token
+			}
+			continue
+		}
+		if in.Tokens[p.EnvVar], err = r.Get(ctx, p); err != nil {
+			return err
+		}
 	}
 	in.Zones = map[string]string{}
 	for _, d := range domains {
-		if in.Zones[d], err = cloudflareZone(ctx, in.CloudflareToken, d); err != nil {
+		if in.Zones[d], err = cloudflareZone(ctx, in.Tokens[creds.Cloudflare.EnvVar], d); err != nil {
 			return err
 		}
 	}

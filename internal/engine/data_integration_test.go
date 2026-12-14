@@ -4,8 +4,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"github.com/vincentri/slsv/internal/plugin/fakeapi"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -508,4 +511,90 @@ export const handler = async () => {
 	os.WriteFile(filepath.Join(dir, "drizzle/0002_again.sql"), []byte("INSERT INTO t VALUES (100);\n"), 0o644)
 	out = deploy(t, dir)
 	poll(t, out.APIURL+"/n", `{"pg":111,"my":111}`)
+}
+
+// A cloud stage runs Neon and Upstash through slsv's own provider plugin and hands their URLs
+// to functions; destroy deletes them. Fake provider APIs, Floci for AWS.
+func TestNeonAndUpstashOnACloudStage(t *testing.T) {
+	if _, err := http.Get(FlociURL); err != nil {
+		t.Skip("Floci not running on :4566")
+	}
+	f := &fakeapi.Server{}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	for k, v := range map[string]string{"AWS_ENDPOINT_URL": FlociURL, "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test", "AWS_PROFILE": "",
+		"NEON_API_KEY": "nkey", "SLSV_NEON_API": srv.URL + "/neon", "UPSTASH_TOKEN": "me@example.com:ukey", "SLSV_UPSTASH_API": srv.URL + "/upstash"} {
+		t.Setenv(k, v)
+	}
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "src"), 0o755)
+	os.WriteFile(filepath.Join(dir, "src/api.ts"), []byte(`export const handler = async () => ({ statusCode: 200, body: process.env.DATABASE_ORDERS + " " + process.env.REDIS_CACHE });`), 0o644)
+	app, problems := config.ParseStage([]byte(`
+app: shop
+provider: aws
+aws: { region: us-east-1 }
+databases:
+  orders: { type: postgres, provider: neon }
+caches:
+  cache: { type: valkey, provider: upstash }
+functions:
+  api: { handler: src/api.handler, runtime: node22, http: [{ method: GET, path: /urls }] }
+`), "staging")
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	ctx := context.Background()
+	Destroy(ctx, app, dir, "staging", true, io.Discard) // leftovers of an interrupted run
+	out, err := Deploy(ctx, app, dir, "staging", false, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll(t, onFloci(out.APIURL)+"/urls", "postgresql://slsv:pw@ep-x-pooler.neon.tech/orders rediss://default:pw@fun-cat-1234.upstash.io:6379")
+	if err := Destroy(ctx, app, dir, "staging", false, io.Discard); err == nil {
+		t.Error("destroying Neon and Upstash data needs --allow-delete")
+	}
+	if err := Destroy(ctx, app, dir, "staging", true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(f.Calls(), "\n")
+	for _, want := range []string{"DELETE /neon/projects/p1/branches/br-1", "DELETE /upstash/redis/database/db1"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("destroy didn't call %s:\n%s", want, calls)
+		}
+	}
+}
+
+// Cloud stages migrate Neon over a Postgres connection string. A throwaway postgres:16
+// container with a published port stands in for Neon (Floci's databases have none).
+func TestPostgresURLRunnerMigrates(t *testing.T) {
+	id, err := docker(nil, "run", "-d", "--rm", "-e", "POSTGRES_PASSWORD=pw", "-p", "127.0.0.1::5432", "postgres:16-alpine")
+	if err != nil {
+		t.Skip("docker unavailable: ", err)
+	}
+	t.Cleanup(func() { docker(nil, "rm", "-f", id) })
+	port, err := docker(nil, "port", id, "5432/tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := postgresURL{context.Background(), fmt.Sprintf("postgres://postgres:pw@%s/postgres?sslmode=disable", strings.Split(port, "\n")[0])}
+	for i := 0; ; i++ { // wait for postgres to accept connections
+		if _, err := url.query("SELECT 1"); err == nil {
+			break
+		} else if i == 60 {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+	}
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "m"), 0o755)
+	os.WriteFile(filepath.Join(dir, "m/0001.sql"), []byte("CREATE TABLE t (n int);\n--> statement-breakpoint\nINSERT INTO t VALUES (7);"), 0o644)
+	app := config.App{Databases: map[string]config.Database{"pg": {Type: "postgres", Migrations: "./m"}}}
+	for range 2 { // the second run applies nothing
+		if err := migrate(app, dir, func(string) sqlRunner { return url }, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := url.query("SELECT n FROM t"); err != nil || got != "7" {
+		t.Errorf("got %q %v", got, err)
+	}
 }

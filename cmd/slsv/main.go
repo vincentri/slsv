@@ -20,6 +20,7 @@ import (
 	"github.com/vincentri/slsv/internal/dev"
 	"github.com/vincentri/slsv/internal/engine"
 	"github.com/vincentri/slsv/internal/lint"
+	"github.com/vincentri/slsv/internal/plugin"
 	"github.com/vincentri/slsv/internal/scaffold"
 )
 
@@ -41,6 +42,13 @@ const usage = `usage:
   slsv version`
 
 func main() {
+	if plugin.Serving() { // the Pulumi engine runs this binary as slsv's own provider
+		if err := plugin.Serve(version); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

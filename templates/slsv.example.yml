@@ -121,7 +121,7 @@ databases:
     provider: neon                     # local stage: Postgres on Floci. Other stages: Neon (one
                                        #   project per app, one branch per stage).
     # name: primary                    # SQL database name; defaults to the resource name
-    # seed: ./schema.sql               # SQL run once, when the database is first created
+    # seed: ./schema.sql               # SQL run once, after migrations (recorded like them)
     # migrations: ./drizzle            # .sql files applied in name order, each once (drizzle-kit generate output works)
 
   # AWS-hosted SQL (RDS) works on the local stage only: functions run outside a VPC and can't

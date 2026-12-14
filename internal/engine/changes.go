@@ -17,6 +17,7 @@ type Change struct {
 var dataStores = []string{
 	"aws:dynamodb/table:Table", "aws:s3/bucket:Bucket", "aws:rds/instance:Instance",
 	"aws:elasticache/replicationGroup:ReplicationGroup", "aws:sqs/queue:Queue",
+	"slsv:index:NeonDatabase", "slsv:index:UpstashRedis",
 }
 
 // CheckDataLoss refuses changes that would delete or replace a data store, unless allowed.

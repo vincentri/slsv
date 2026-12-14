@@ -1,6 +1,6 @@
 # Secrets & credentials
 
-Two different things: **app secrets** your handlers read at runtime, and **provider tokens** slsv itself needs to deploy (today: Cloudflare, for custom domains).
+Two different things: **app secrets** your handlers read at runtime, and **provider tokens** slsv itself needs to deploy (Cloudflare for custom domains, Neon and Upstash for hosted databases and caches).
 
 ## App secrets
 
@@ -57,5 +57,9 @@ If none is found and you're at a terminal, slsv asks for one, validates it with 
 | Provider | Variable | Used for |
 |---|---|---|
 | Cloudflare | `CLOUDFLARE_API_TOKEN` | DNS records for `api.domain` and site domains. Needs Zone:Read and DNS:Edit on the zone. |
+| Neon | `NEON_API_KEY` | `provider: neon` databases. An organization API key. |
+| Upstash | `UPSTASH_TOKEN` | `provider: upstash` caches. `<account email>:<api key>`. |
+
+slsv asks only for the tokens slsv.yml needs. Saved tokens of providers you stopped using are still passed along, so destroy can delete what they created.
 
 AWS itself uses your standard AWS credentials, or `aws.profile`.
