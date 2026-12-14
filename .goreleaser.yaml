@@ -24,15 +24,14 @@ changelog:
 release:
   replace_existing_artifacts: true # re-running a failed release re-uploads cleanly
 
-# brew install vincentri/tap/slsv. Needs the vincentri/homebrew-tap repo and a
-# HOMEBREW_TAP_TOKEN secret that can push to it; skipped until both exist.
+# brew install vincentri/tap/slsv. HOMEBREW_TAP_TOKEN (repo secret) can push to
+# vincentri/homebrew-tap.
 homebrew_casks:
   - name: slsv
     repository:
       owner: vincentri
       name: homebrew-tap
-      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
-    skip_upload: '{{ if eq (envOrDefault "HOMEBREW_TAP_TOKEN" "") "" }}true{{ end }}'
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     homepage: https://github.com/vincentri/slsv
     description: One slsv.yml, run locally on Floci, deployed to AWS.
     license: MIT
